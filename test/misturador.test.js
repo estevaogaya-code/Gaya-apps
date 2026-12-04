@@ -135,6 +135,14 @@ test('misturador: bateladas pelo acumulador, histórico e aba Saídas do app', a
     assert.deepEqual(row.mixConsumo, { Cinza: 1.795, 'CINZA AMBAR': 1.2 });
     assert.equal(row.receitaMix, 'MIX-60-40');
     assert.deepEqual(t.m.aplicarNoPayload(payload), []);           // sem mudança, não regrava
+    // Dia seguinte: o balanceiro corrige o valor e o servidor não sobrescreve mais
+    row.pozo7510mix = 3.1;
+    t.avancar(14 * 3600000 + 10 * 60000);                          // 08/11 00:10 — ainda na graça
+    assert.deepEqual(t.m.aplicarNoPayload(payload), ['07/11: 2.995 t']);
+    row.pozo7510mix = 3.1;
+    t.avancar(10 * 60000);                                         // 08/11 00:20 — fora da graça
+    assert.deepEqual(t.m.aplicarNoPayload(payload), []);
+    assert.equal(row.pozo7510mix, 3.1);
     assert.ok(fs.existsSync(path.join(t.dir, 'misturador_bateladas.json')));
   } finally { await t.fechar(); }
 });

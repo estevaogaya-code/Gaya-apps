@@ -54,6 +54,7 @@ const MATERIAIS = [
 ];
 const TAG_SELETORA = 'ED_600MX022_DOSAGEM';
 const BALANCA_MAX = 6000, BATELADA = 1000, DIAS_HIST = 45, N_PROD = 4;
+const GRACA_MS = 15 * 60000; // após a meia-noite o servidor ainda fecha o dia anterior por 15 min (igual aos sacos)
 const DIAS_BAT_FS = 10; // bateladas uma a uma no Firestore (o resto vai resumido por dia)
 const TENSAO_V = 380, FREQ_NOM = 60, FP = 0.85, GAP_MAX_MS = 120000; // energia: rede 380 V / 60 Hz, mesmo FP do CLP (potência dos exaustores)
 // Tensão no motor pela curva V/f do inversor (corrente lida é a do motor)
@@ -278,11 +279,15 @@ function criarMisturador(opts) {
     }
     return dias;
   }
-  // Leva o pesado de cada dia para a aba Saídas do app (só dias com batelada registrada)
+  // Leva o pesado do dia para a aba Saídas do app (só dias com batelada registrada).
+  // Só escreve no dia corrente (+15 min de graça após a meia-noite para fechar o dia);
+  // depois o campo é do balanceiro, que corrige o desvio pesado × real (calibração).
   function aplicarNoPayload(payload) {
     if (!payload || !Array.isArray(payload.months)) return [];
     const mudou = [];
+    const t0 = agora(), vivos = new Set([diaDe(t0), diaDe(t0 - GRACA_MS)]);
     for (const d of Object.values(resumoPorDia())) {
+      if (!vivos.has(d.data)) continue;
       const [a, m, dd] = d.data.split('-');
       const mes = payload.months.find(x => x.key === `${a}-${m}`);
       const row = mes && Array.isArray(mes.saidas) ? mes.saidas.find(r => r.data === `${dd}/${m}`) : null;

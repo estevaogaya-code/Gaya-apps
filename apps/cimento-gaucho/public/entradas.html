@@ -1067,6 +1067,18 @@ function getConsumoMixRow(r) {
   return out;
 }
 function receitasMix() { return (appData.receitas || []).filter(r => r.mix); }
+// Correção manual do MIX (calibração: pesado × real). Guarda o pesado pelo CLP uma vez
+// (pozo7510mixPesado) e reescala o consumo de MP pelo novo total, mantendo as proporções.
+function setSaidaValor(row, k, v) {
+  if (k === 'pozo7510mix' && row.mixConsumo && typeof row.mixConsumo === 'object') {
+    const ant = parseFloat(row.pozo7510mix) || 0;
+    if (row.pozo7510mixPesado == null && ant) row.pozo7510mixPesado = ant;
+    const novo = parseFloat(v) || 0;
+    if (ant && novo) { const f = novo / ant; Object.keys(row.mixConsumo).forEach(m => { row.mixConsumo[m] = Math.round((parseFloat(row.mixConsumo[m]) || 0) * f * 1000) / 1000; }); }
+    else if (!novo) row.mixConsumo = null;
+  }
+  row[k] = v;
+}
 
 function migrateAppData(d) {
   if (!d.materiais) d.materiais = ["Clinquer Uruguay","Clinquer Caçapava","Escória","Gesso","Aditivo","Cinza"];
@@ -1616,7 +1628,7 @@ function renderLancamento(tipo){
   inputs.forEach((el,j)=>{
     el.addEventListener('change',()=>{
       const k=el.dataset.k;
-      row[k]=el.value!==''?parseFloat(el.value):null;
+      if(tipo==='saidas') setSaidaValor(row,k,el.value!==''?parseFloat(el.value):null); else row[k]=el.value!==''?parseFloat(el.value):null;
       markUnsaved();saveState();
       const nt=lancTotais(tipo);
       const d=document.getElementById('lancDia_'+tipo); if(d) d.textContent=nt.dia>0?fmt(nt.dia):'—';
@@ -1990,7 +2002,7 @@ function renderSaidas(skipLanc) {
     body.querySelectorAll('tr').forEach((tr,i)=>{
       tr.querySelectorAll('input').forEach((el,j)=>{
         const k=prods[j].key;
-        el.addEventListener('change',()=>{mo.saidas[i][k]=el.value!==''?parseFloat(el.value):null;markUnsaved();saveState();renderSaidas();showToast('Saída atualizada!');if(currentTab==='estoque')renderEstoque();});
+        el.addEventListener('change',()=>{setSaidaValor(mo.saidas[i],k,el.value!==''?parseFloat(el.value):null);markUnsaved();saveState();renderSaidas();showToast('Saída atualizada!');if(currentTab==='estoque')renderEstoque();});
       });
       tr.querySelectorAll('select[data-recmix]').forEach(sel=>{
         sel.addEventListener('change',()=>{mo.saidas[i].receitaMix=sel.value||null;markUnsaved();saveState();renderSaidas();showToast('Receita do MIX atualizada!');});

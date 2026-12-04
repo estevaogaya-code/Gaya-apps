@@ -373,11 +373,42 @@ function criarMisturador(opts) {
       bateladas: regs.map(r => ({ ts: r.ts, seq: r.seq, bateladas: r.bateladas, totalKg: r.totalKg, kg: r.kg, receita: r.receita })),
     };
   }
-  router.get('/api/misturador/boletim', (req, res) => {
+  // Produção do dia = Pozomix 7510 MIX da aba Saídas do app (valor do balanceiro, corrigido
+  // pela balança rodoviária). O pesado pelo CLP fica em totalKgClp (calibração). Material do
+  // dia: mixConsumo da saída (ou receita da mistura), senão a proporção pesada pelo CLP.
+  // Mesma regra da aba Misturador do app (index.html, comSaidas).
+  function comSaidas(b, payload) {
+    if (!payload || !Array.isArray(payload.months)) return { ...b, fonteProducao: 'clp' };
+    const porData = {};
+    b.dias.forEach(d => { porData[d.data] = { ...d, kg: { ...d.kg }, receitas: JSON.parse(JSON.stringify(d.receitas)), totalKgClp: d.totalKg }; });
+    for (let dt = new Date(b.inicio); dt.getTime() < b.fim; dt.setDate(dt.getDate() + 1)) {
+      const iso = diaDe(dt.getTime()), [a, m, dd] = iso.split('-');
+      const mes = payload.months.find(x => x.key === `${a}-${m}`);
+      const r = mes && Array.isArray(mes.saidas) ? mes.saidas.find(x => x && x.data === `${dd}/${m}`) : null;
+      const tKg = r ? (parseFloat(r.pozo7510mix) || 0) * 1000 : 0;
+      if (!(tKg > 0)) continue;
+      const x = porData[iso] || (porData[iso] = { data: iso, bateladas: 0, totalKg: 0, totalKgClp: 0, kg: {}, receitas: {}, kwh: null, minLigado: null, minAuto: null, seqIni: null, seqFim: null });
+      if (Math.abs(tKg - x.totalKgClp) < 1) continue;
+      x.corrigido = true;
+      let cons = r.mixConsumo && typeof r.mixConsumo === 'object' ? r.mixConsumo : null;
+      if (!cons) { const rec = (payload.receitas || []).find(y => y.produto === r.receitaMix); cons = rec && rec.mps ? rec.mps : null; }
+      const somaC = cons ? Object.values(cons).reduce((s, v) => s + (parseFloat(v) || 0), 0) : 0;
+      if (somaC > 0) x.kg = Object.fromEntries(Object.entries(cons).filter(([, v]) => parseFloat(v) > 0).map(([k, v]) => [k, parseFloat(v) / somaC * tKg]));
+      else if (x.totalKgClp > 0) Object.keys(x.kg).forEach(k => { x.kg[k] = x.kg[k] / x.totalKgClp * tKg; });
+      const nomes = Object.keys(x.receitas);
+      if (nomes.length && x.totalKgClp > 0) nomes.forEach(n => { x.receitas[n].kg = x.receitas[n].kg / x.totalKgClp * tKg; });
+      else x.receitas = { [r.receitaMix || '—']: { bateladas: x.bateladas, kg: tKg } };
+      x.totalKg = tKg;
+    }
+    return { ...b, fonteProducao: 'saidas', dias: Object.values(porData).sort((p, q) => p.data.localeCompare(q.data)) };
+  }
+  router.get('/api/misturador/boletim', async (req, res) => {
     const inicio = Number(req.query.inicio), fim = Number(req.query.fim);
     if (!Number.isFinite(inicio) || !Number.isFinite(fim) || fim <= inicio)
       return res.status(400).json({ ok: false, erro: 'periodo_invalido', mensagem: 'Informe inicio e fim (ms).' });
-    res.json(dadosBoletim(inicio, fim));
+    let payload = null;
+    try { payload = await getPayload(); } catch (_) {}
+    res.json(comSaidas(dadosBoletim(inicio, fim), payload));
   });
 
   // Documento producao/misturador do Firestore (aba Misturador do app Cimento Gaúcho):
@@ -453,7 +484,7 @@ function criarMisturador(opts) {
     }
   });
 
-  return { router, lerCiclo, aplicarNoPayload, resumoPorDia, dadosBoletim, dadosFirestore, _config: () => config, _hist: () => hist };
+  return { router, lerCiclo, aplicarNoPayload, resumoPorDia, dadosBoletim, dadosFirestore, comSaidas, _config: () => config, _hist: () => hist };
 }
 
 module.exports = criarMisturador;

@@ -212,7 +212,7 @@ window.gayaRodapeHTML = function () {
         <input class="inp" type="number" id="bol-th" inputmode="decimal" step="0.1" min="1" placeholder="automático"></div>
       <button class="b" id="bol-btn">📋 Exportar Boletim Misturador</button>
     </div>
-    <div style="font-size:11px;color:var(--txt-dim);margin-top:8px">Produção, matéria-prima e receitas das bateladas registradas (últimos 45 dias). Energia estimada pela corrente e frequência do inversor: P = √3 × (380 V × Hz/60) × I × 0,85. Boletim diário traz também o acumulado do mês. Comparativo com a moagem completa (950 kW, todos os equipamentos ligados).</div>
+    <div style="font-size:11px;color:var(--txt-dim);margin-top:8px">Produção pelo Pozomix 7510 MIX da aba Saídas do app (valor do balanceiro), com o pesado do CLP ao lado; bateladas dos últimos 45 dias. Energia estimada pela corrente e frequência do inversor: P = √3 × (380 V × Hz/60) × I × 0,85. Boletim diário traz também o acumulado do mês. Comparativo com a moagem completa (950 kW, todos os equipamentos ligados).</div>
   </div>
   <div class="ts" id="ts"></div>
 </main>
@@ -488,15 +488,17 @@ window.gayaRodapeHTML = function () {
 
   // Totais e indicadores de um período (resposta de /api/misturador/boletim + /api/boletim/app)
   function calcular(B, app, thManual){
-    var c = { dias: B.dias || [], tKg: 0, nBat: 0, kwh: 0, minLig: 0, minAuto: 0, tComEnergia: 0, diasSemEnergia: 0, kgMat: {}, recs: {} };
+    var c = { dias: B.dias || [], tKg: 0, nBat: 0, kwh: 0, minLig: 0, minAuto: 0, tComEnergia: 0, diasSemEnergia: 0, kgMat: {}, recs: {}, tKgClpCmp: 0, tKgRealCmp: 0, diasCorrigidos: 0 };
     c.dias.forEach(function(d){
       c.tKg += d.totalKg; c.nBat += d.bateladas;
+      if (d.totalKgClp > 0){ c.tKgClpCmp += d.totalKgClp; c.tKgRealCmp += d.totalKg; if (d.corrigido) c.diasCorrigidos++; }
       Object.keys(d.kg).forEach(function(m){ c.kgMat[m] = (c.kgMat[m] || 0) + d.kg[m]; });
       Object.keys(d.receitas).forEach(function(n){ var r = c.recs[n] || (c.recs[n] = { bateladas: 0, kg: 0 }); r.bateladas += d.receitas[n].bateladas; r.kg += d.receitas[n].kg; });
       if (d.kwh != null){ c.kwh += d.kwh; c.minLig += d.minLigado || 0; c.minAuto += d.minAuto || 0; c.tComEnergia += d.totalKg / 1000; }
       else if (d.totalKg > 0) c.diasSemEnergia++;
     });
     c.t = c.tKg / 1000;
+    c.desvioClp = c.tKgRealCmp > 0 ? (c.tKgClpCmp / c.tKgRealCmp - 1) * 100 : null; // CLP × real (%)
     c.temEnergia = c.dias.some(function(d){ return d.kwh != null; });
     c.hProd = (c.minAuto > 0 ? c.minAuto : c.minLig) / 60;
     c.thMix = c.hProd > 0 ? c.tComEnergia / c.hProd : null;
@@ -552,7 +554,7 @@ window.gayaRodapeHTML = function () {
       doc.setFontSize(11); doc.setFont(undefined, 'normal');
       doc.text((diario ? 'Boletim Diário' : 'Boletim Mensal') + ' — ' + periodoLabel + '  ·  Pozomix 7510 MIX (silo 7)', 14, 23);
       doc.setFontSize(9); doc.setTextColor(120);
-      doc.text('Gerado em ' + new Date().toLocaleString('pt-BR') + '  ·  Fonte: bateladas registradas pelo CLP (MX22_*) no servidor', 14, 28);
+      doc.text('Gerado em ' + new Date().toLocaleString('pt-BR') + '  ·  Fonte: ' + (B.fonteProducao === 'saidas' ? 'produção = aba Saídas do app (valor do balanceiro); bateladas, energia e pesado = CLP' : 'bateladas registradas pelo CLP (MX22_*) no servidor'), 14, 28);
       doc.setTextColor(0);
 
       // ── Resumo: dia + acumulado do mês (diário) ou mês (mensal)
@@ -584,7 +586,9 @@ window.gayaRodapeHTML = function () {
       var headMP = ['Material']; colunas.forEach(function(x){ headMP.push(x.nome + ' (t)', '%'); });
       tab({ startY: fimY() + 21, theme: 'striped', head: [headMP], body: corpoMP, columnStyles: negrito(),
         didParseCell: function(d){ if (d.section === 'body' && d.row.index === corpoMP.length - 1) d.cell.styles.fontStyle = 'bold'; } });
-      nota('Peso real de cada material registrado pela balança 600WF023 (acumuladores MX22_ACUM_KG do CLP).', fimY() + 5);
+      nota(B.fonteProducao === 'saidas'
+        ? 'Material por dia: proporção pesada pela balança 600WF023 (MX22_ACUM_KG do CLP) aplicada ao total da aba Saídas.' + (M.diasCorrigidos ? ' Pesado CLP × real no período: ' + (M.desvioClp >= 0 ? '+' : '') + fmtN(M.desvioClp, 1) + '% (CLP ' + fmtN(M.tKgClpCmp / 1000, 2) + ' t × real ' + fmtN(M.tKgRealCmp / 1000, 2) + ' t, ' + M.diasCorrigidos + ' dia(s) corrigido(s)).' : '')
+        : 'Peso real de cada material registrado pela balança 600WF023 (acumuladores MX22_ACUM_KG do CLP).', fimY() + 5);
 
       // ── Receitas
       var nomesRec = Object.keys(M.recs);
@@ -651,7 +655,8 @@ window.gayaRodapeHTML = function () {
             return [num, new Date(r.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), r.receita || '—']
               .concat(matsB.map(function(m){ return r.kg && r.kg[m] ? fmtN(r.kg[m], 0) : '—'; }), [fmtN(r.totalKg, 0), (desvio >= 0 ? '+' : '') + fmtN(desvio, 1) + '%']);
           });
-          corpoB.push(['TOTAL', '', ''].concat(matsB.map(function(m){ return fmtN(P.kgMat[m] || 0, 0); }), [fmtN(P.tKg, 0), '']));
+          var somaB = function(f){ return bats.reduce(function(s, r){ return s + (f(r) || 0); }, 0); };
+          corpoB.push(['TOTAL', '', ''].concat(matsB.map(function(m){ return fmtN(somaB(function(r){ return (r.kg || {})[m]; }), 0); }), [fmtN(somaB(function(r){ return r.totalKg; }), 0), '']));
           tab({ startY: 22, theme: 'striped', head: [['Nº', 'Hora', 'Receita'].concat(matsB.map(function(m){ return rot(m) + ' (kg)'; }), ['Total (kg)', 'Desvio'])],
             body: corpoB, styles: { fontSize: 7.8, halign: 'center', cellPadding: 1 }, columnStyles: { 2: { halign: 'left' } },
             didParseCell: function(d){
@@ -670,20 +675,20 @@ window.gayaRodapeHTML = function () {
       doc.setFontSize(13); doc.setFont(undefined, 'bold'); doc.text('Detalhamento por Dia — ' + nomeMes + (diario ? ' (até ' + ddmm + ')' : ''), 14, 16); doc.setFont(undefined, 'normal');
       var corpoD = diasM.map(function(d){
         var hA = (d.minAuto || 0) / 60, p = d.data.split('-');
-        return [p[2] + '/' + p[1], d.seqIni != null ? d.seqIni + '–' + d.seqFim : '—', String(d.bateladas), fmtN(d.totalKg / 1000, 2)]
+        return [p[2] + '/' + p[1], d.seqIni != null ? d.seqIni + '–' + d.seqFim : '—', String(d.bateladas), fmtN(d.totalKg / 1000, 2) + (d.corrigido ? ' *' : ''), d.totalKgClp > 0 ? fmtN(d.totalKgClp / 1000, 2) : '—']
           .concat(mats.map(function(m){ return d.kg[m] ? fmtN(d.kg[m] / 1000, 2) : '—'; }),
             [d.kwh != null ? fmtN(d.kwh, 1) : '—', d.kwh != null && d.totalKg > 0 ? fmtN(d.kwh / (d.totalKg / 1000), 2) : '—', d.minAuto ? fmtN(hA, 1) : '—', hA > 0 ? fmtN(d.totalKg / 1000 / hA, 1) : '—']);
       });
-      corpoD.push(['TOTAL', '', String(M.nBat), fmtN(M.t, 2)].concat(mats.map(function(m){ return fmtN(M.kgMat[m] / 1000, 2); }),
+      corpoD.push(['TOTAL', '', String(M.nBat), fmtN(M.t, 2), fmtN(diasM.reduce(function(s, d){ return s + (d.totalKgClp || 0); }, 0) / 1000, 2)].concat(mats.map(function(m){ return fmtN(M.kgMat[m] / 1000, 2); }),
         [M.temEnergia ? fmtN(M.kwh, 1) : '—', fmtN(M.kwhtMix, 2), M.temEnergia ? fmtN(M.minAuto / 60, 1) : '—', fmtN(M.thMix, 1)]));
       tab({ startY: 22, theme: 'striped',
-        head: [['Data', 'Nº bateladas', 'Bat.', 'Total (t)'].concat(mats.map(function(m){ return rot(m) + ' (t)'; }), ['Energia (kWh)', 'kWh/t', 'Horas dos.', 't/h'])],
+        head: [['Data', 'Nº bateladas', 'Bat.', 'Total (t)', 'CLP (t)'].concat(mats.map(function(m){ return rot(m) + ' (t)'; }), ['Energia (kWh)', 'kWh/t', 'Horas dos.', 't/h'])],
         body: corpoD, styles: { fontSize: 7.5, halign: 'center', cellPadding: 1 }, margin: { left: 10, right: 10 }, columnStyles: negrito(),
         didParseCell: function(d){
           if (d.section === 'body' && d.row.index === corpoD.length - 1) d.cell.styles.fontStyle = 'bold';
           if (diario && d.section === 'body' && diasM[d.row.index] && diasM[d.row.index].data === dataStr) d.cell.styles.fillColor = [219, 234, 254];
         } });
-      if (diario) nota('Dia do boletim destacado em azul.', fimY() + 5);
+      nota('Total (t) = Pozomix 7510 MIX da aba Saídas (* = corrigido pelo balanceiro). CLP (t) = pesado pela balança 600WF023.' + (diario ? ' Dia do boletim destacado em azul.' : ''), fimY() + 5);
       if (diasM.length){
         doc.addPage();
         doc.setFontSize(13); doc.setFont(undefined, 'bold'); doc.text('Gráficos — ' + nomeMes, 14, 16); doc.setFont(undefined, 'normal');

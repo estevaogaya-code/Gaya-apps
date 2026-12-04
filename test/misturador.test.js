@@ -228,3 +228,25 @@ test('dadosFirestore: 45 dias resumidos e bateladas só dos últimos 10 dias', a
     assert.equal(d.diasBateladas, 10); assert.equal(d.rotulos.Cinza, 'Cinza Braskem');
   } finally { await t.fechar(); }
 });
+
+test('boletim: produção vem da aba Saídas (balanceiro), CLP fica em totalKgClp', async () => {
+  const t = await montar();
+  try {
+    const ini = new Date(2026, 10, 6).getTime(), fim = new Date(2026, 10, 9).getTime();
+    const b = { ok: true, inicio: ini, fim, dias: [{ data: '2026-11-07', bateladas: 3, totalKg: 2995, kg: { Cinza: 1795, 'CINZA AMBAR': 1200 },
+      receitas: { 'MIX-60-40': { bateladas: 3, kg: 2995 } }, kwh: 1, minLigado: 5, minAuto: 4, seqIni: 1, seqFim: 3 }], bateladas: [] };
+    const p = JSON.parse(JSON.stringify(PAYLOAD));
+    p.months[0].saidas[0] = { data: '07/11', pozo7510mix: 3.5, mixConsumo: { Cinza: 2.1, 'CINZA AMBAR': 1.4 }, receitaMix: 'MIX-60-40' };
+    p.months[0].saidas[1] = { data: '08/11', pozo7510mix: 2, receitaMix: 'MIX-PAMPA' };          // sem batelada no CLP
+    const r = t.m.comSaidas(b, p);
+    assert.equal(r.fonteProducao, 'saidas');
+    const [d7, d8] = r.dias;
+    assert.equal(d7.totalKg, 3500); assert.equal(d7.totalKgClp, 2995); assert.ok(d7.corrigido);
+    assert.ok(Math.abs(d7.kg.Cinza - 2100) < 1e-6); assert.ok(Math.abs(d7.receitas['MIX-60-40'].kg - 3500) < 1e-6);
+    assert.equal(d8.totalKg, 2000); assert.equal(d8.totalKgClp, 0); assert.deepEqual(d8.kg, { 'Cinza Pampa-Sul': 2000 });
+    assert.equal(b.dias[0].totalKg, 2995, 'não altera os dados do CLP');
+    assert.equal(t.m.comSaidas(b, null).fonteProducao, 'clp');      // sem Firestore: só CLP
+    p.months[0].saidas[0].pozo7510mix = 2.995;                        // igual ao pesado: não marca correção
+    assert.ok(!t.m.comSaidas(b, p).dias[0].corrigido);
+  } finally { await t.fechar(); }
+});

@@ -23,3 +23,29 @@ node_modules/
 *.bak*
 server.js.bak*
 __pycache__/
+
+# Repositório PÚBLICO — nunca versionar segredos, dados ou artefatos de deploy
+.env
+.env.*
+serviceAccount*.json
+*service-account*.json
+*-firebase-adminsdk-*.json
+segredos.h
+.firebase/
+_backup_*/
+backup*/
+old/
+old1/
+logs/
+*.pdf
+*.xlsx
+*.xlsm
+*.xls
+*.csv
+
+# Dados/backups em JSON (ex.: backups da Manutenção PRO)
+sgm_backup_*.json
+historico*.json
+apps/**/*.json
+!apps/**/firebase.json
+!apps/**/package.json

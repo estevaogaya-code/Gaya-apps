@@ -1127,6 +1127,12 @@ function saveState() {
     clearTimeout(window._cloudSaveTimer);
     window._cloudSaveTimer = setTimeout(()=>cloudPush(false), 1500);
   }
+  else {
+    // Sem a senha a edição fica só neste navegador e se perde ao recarregar (o app sempre carrega do Firebase)
+    document.getElementById('saveDot').classList.add('unsaved');
+    document.getElementById('saveLabel').textContent = '⚠ Só neste PC — clique ☁ Salvar';
+    if (!window._cgPediuSenha) { window._cgPediuSenha = true; cloudSaveWithAuth(); }
+  }
 }
 
 function markUnsaved() {
@@ -3233,6 +3239,7 @@ async function onFirebaseReady(){
     if(useRemote){
       appData=migrateAppData(remote);
       ensureAliases();
+      _cgBase=_cgClone(appData); _cgListen();
       if(!isViewer)localStorage.setItem(STORAGE_KEY,JSON.stringify(appData));
       currentMonthIdx=appData.months.length-1;
       // Preserva o mês que o usuário estava visualizando; só reseta se estiver fora dos limites
@@ -3251,11 +3258,106 @@ async function onFirebaseReady(){
     });
   }
 }
+const _cgSoLeitura=()=>false;
+// ── Salvamento por diferença (3 vias) ─────────────────────────────────────
+// A aba guarda a versão do Firebase que carregou (_cgBase). Ao salvar, busca a
+// versão MAIS RECENTE, aplica por cima só os campos que ESTA aba alterou e grava.
+// Assim uma aba aberta há horas não apaga correções de outros (ex.: balanceiro
+// corrigindo o Pozomix MIX) nem o que o servidor gravou nesse meio-tempo.
+let _cgBase=null, _cgPushing=null, _cgRemotoPendente=null;
+const _CG_DEL={};
+function _cgClone(o){return JSON.parse(JSON.stringify(o));}
+function _cgObj(v){return v!==null&&typeof v==='object'&&!Array.isArray(v);}
+function _cgId(x){return _cgObj(x)?(x.key??x.data??null):null;}
+function _cgDiff(a,b,path,out){
+  if(a===b) return out;
+  if(Array.isArray(a)&&Array.isArray(b)){
+    // Encolheu ou mudou a ordem (mês inserido no meio, linha removida): troca a lista inteira
+    if(b.length<a.length){out.push([path,b]);return out;}
+    for(let i=0;i<a.length;i++) if(_cgId(a[i])!==_cgId(b[i])){out.push([path,b]);return out;}
+    for(let i=0;i<b.length;i++){ if(i<a.length) _cgDiff(a[i],b[i],path.concat(i),out); else out.push([path.concat(i),b[i]]); }
+    return out;
+  }
+  if(_cgObj(a)&&_cgObj(b)){
+    for(const k of Object.keys(b)){ if(k in a) _cgDiff(a[k],b[k],path.concat(k),out); else out.push([path.concat(k),b[k]]); }
+    for(const k of Object.keys(a)) if(!(k in b)) out.push([path.concat(k),_CG_DEL]);
+    return out;
+  }
+  if(JSON.stringify(a)!==JSON.stringify(b)) out.push([path,b]);
+  return out;
+}
+function _cgSet(root,path,val){
+  if(!path.length) return;
+  let o=root;
+  for(let i=0;i<path.length-1;i++){
+    if(o[path[i]]===null||typeof o[path[i]]!=='object') o[path[i]]=(typeof path[i+1]==='number')?[]:{};
+    o=o[path[i]];
+  }
+  const k=path[path.length-1];
+  if(val===_CG_DEL){ if(Array.isArray(o)) o.splice(k,1); else delete o[k]; }
+  else o[k]=(val!==null&&typeof val==='object')?_cgClone(val):val;
+}
+const _cgRel=(p,q)=>{const n=Math.min(p.length,q.length);for(let i=0;i<n;i++) if(p[i]!==q[i]) return false;return true;};
+function _cgEditando(){const a=document.activeElement;return !!a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName);}
+// Traz para a tela o que outros gravaram (sem perder o que esta aba ainda não salvou)
+function _cgAplicarRemoto(fresh){
+  if(!_cgBase) return false;
+  const freshM=migrateAppData(_cgClone(fresh));
+  const meus=_cgDiff(_cgBase,appData,[],[]);
+  const deles=_cgDiff(_cgBase,freshM,[],[]).filter(([p])=>!meus.some(([q])=>_cgRel(p,q)));
+  deles.forEach(([p,v])=>_cgSet(appData,p,v));
+  ensureAliases();
+  _cgBase=_cgClone(freshM); // o que esta aba ainda não salvou continua como diferença
+  if(deles.length){
+    if(!isViewer) localStorage.setItem(STORAGE_KEY,JSON.stringify(appData));
+    currentMonthIdx=appData.months.length-1;
+    if(viewingMonthIdx>currentMonthIdx) viewingMonthIdx=currentMonthIdx;
+    updateMonthUI(); renderTab(currentTab);
+  }
+  return deles.length>0;
+}
+function _cgListen(){
+  if(isViewer||_unsubLive||!window._fb.listen) return;
+  _unsubLive=window._fb.listen(r=>{
+    if(!r||!Array.isArray(r.months)) return;
+    if(_cgPushing||_cgEditando()){_cgRemotoPendente=r;return;}
+    _cgAplicarRemoto(r);
+  });
+  document.addEventListener('focusout',()=>setTimeout(()=>{
+    if(_cgRemotoPendente&&!_cgPushing&&!_cgEditando()){const r=_cgRemotoPendente;_cgRemotoPendente=null;_cgAplicarRemoto(r);}
+  },300));
+}
 async function cloudPush(showFeedback=true){
-  setSyncUI('saving','Salvando...');
-  const ok=await window._fb.save(appData);
-  if(ok){setSyncUI('ok','Sincronizado ✓');if(showFeedback)showToast('☁️ Salvo no Firebase!');}
-  else{setSyncUI('error','Erro ao salvar');if(showFeedback)showToast('Erro no Firebase!',true);}
+  if(_cgPushing){await _cgPushing;}
+  _cgPushing=(async()=>{
+    setSyncUI('saving','Salvando...');
+    const fresh=await window._fb.load();
+    if(!fresh||!Array.isArray(fresh.months)||!_cgBase){
+      setSyncUI('error','Erro ao salvar');
+      if(showFeedback) showToast('Não consegui ler a versão atual do Firebase — tente salvar de novo.',true);
+      return false;
+    }
+    const freshM=migrateAppData(_cgClone(fresh));
+    const meus=_cgDiff(_cgBase,appData,[],[]).filter(([p])=>!_cgSoLeitura(p));
+    const merged=_cgClone(freshM);
+    meus.forEach(([p,v])=>_cgSet(merged,p,v));
+    merged._savedAt=Date.now();
+    const ok=await window._fb.save(merged);
+    if(!ok){setSyncUI('error','Erro ao salvar');if(showFeedback)showToast('Erro no Firebase!',true);return false;}
+    // Traz para a tela o que outros gravaram; o que foi editado durante o envio segue pendente
+    const enviados=meus.map(([p])=>p);
+    const deles=_cgDiff(_cgBase,freshM,[],[]).filter(([p])=>!enviados.some(q=>_cgRel(p,q)));
+    const durante=_cgDiff(_cgBase,appData,[],[]).filter(([p,v])=>!meus.some(([q,w])=>JSON.stringify(q)===JSON.stringify(p)&&JSON.stringify(w)===JSON.stringify(v)));
+    deles.filter(([p])=>!durante.some(([q])=>_cgRel(p,q))).forEach(([p,v])=>_cgSet(appData,p,v));
+    ensureAliases();
+    _cgBase=merged;
+    if(!isViewer) localStorage.setItem(STORAGE_KEY,JSON.stringify(appData));
+    if(deles.length&&!_cgEditando()){updateMonthUI();renderTab(currentTab);}
+    setSyncUI('ok','Sincronizado ✓');
+    if(showFeedback) showToast('☁️ Salvo no Firebase!');
+    return true;
+  })();
+  try{return await _cgPushing;}finally{_cgPushing=null;}
 }
 function cloudSaveWithAuth(){
   if(isViewer)return;

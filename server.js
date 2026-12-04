@@ -606,7 +606,11 @@ function unwrapFirestoreValue(v) {
   return null;
 }
 
-async function getPayloadFirestore(forceRefresh = false) {
+// exigirFresco: para quem vai GRAVAR de volta (push substitui o payload inteiro).
+// Nesse caso, se a leitura falhar, devolve null em vez do cache antigo — gravar o
+// cache (que pode ter horas) apagaria tudo o que foi editado no app desde então,
+// como as correções do Pozomix MIX feitas pelo balanceiro.
+async function getPayloadFirestore(forceRefresh = false, exigirFresco = false) {
   const agora = Date.now();
   if (!forceRefresh && _fsCache.payload && (agora - _fsCache.ts) < 120000) return _fsCache.payload; // cache 2min
   try {
@@ -614,10 +618,13 @@ async function getPayloadFirestore(forceRefresh = false) {
     if (!resp.ok) throw new Error(`Firestore respondeu ${resp.status}`);
     const doc = await resp.json();
     const payload = unwrapFirestoreValue({ mapValue: { fields: doc.fields } })?.payload || null;
+    // Versão lida (não vai para o JSON): o push só grava se o documento ainda estiver nela
+    if (payload && typeof payload === 'object') Object.defineProperty(payload, '_updateTime', { value: doc.updateTime || null, enumerable: false, configurable: true });
     _fsCache = { payload, ts: agora };
     return payload;
   } catch (e) {
     console.warn('[FIRESTORE] Falha ao buscar dados de qualidade:', e.message);
+    if (exigirFresco) return null;
     return _fsCache.payload; // devolve o último cache válido (mesmo vencido) em caso de falha
   }
 }
@@ -707,7 +714,10 @@ async function pushPayloadFirestore(payload) {
         updatedAt: wrapFirestoreValue(Date.now()),
       },
     };
-    const url = `${FIRESTORE_URL}?updateMask.fieldPaths=payload&updateMask.fieldPaths=updatedAt`;
+    // Pré-condição: se o app gravou entre a leitura e esta gravação (ex.: balanceiro
+    // corrigindo uma saída), o Firestore recusa e o ciclo seguinte refaz com o dado novo.
+    const versao = payload._updateTime ? `&currentDocument.updateTime=${encodeURIComponent(payload._updateTime)}` : '';
+    const url = `${FIRESTORE_URL}?updateMask.fieldPaths=payload&updateMask.fieldPaths=updatedAt${versao}`;
     const resp = await fetch(url, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -715,8 +725,15 @@ async function pushPayloadFirestore(payload) {
     });
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
+      if (versao && /FAILED_PRECONDITION/.test(txt)) {
+        _fsCache.ts = 0; // próxima leitura busca o documento novo
+        console.warn('[FIRESTORE] documento alterado no app durante o ciclo — não gravei; refaço no próximo ciclo.');
+        return false;
+      }
       throw new Error(`Firestore PATCH respondeu ${resp.status}: ${txt.slice(0, 300)}`);
     }
+    const gravado = await resp.json().catch(() => null);
+    Object.defineProperty(payload, '_updateTime', { value: (gravado && gravado.updateTime) || null, enumerable: false, configurable: true });
     _fsCache = { payload, ts: Date.now() };
     return true;
   } catch (e) {
@@ -1261,7 +1278,7 @@ app.get('/api/boletim/:linha/dias', (req, res) => {
 //    sem outros produtos misturados nele.
 async function sincronizarBoletimFirebase() {
   try {
-    const payload = await getPayloadFirestore(true); // sempre busca fresco antes de gravar
+    const payload = await getPayloadFirestore(true, true); // sempre busca fresco antes de gravar (nunca o cache)
     if (!payload || !Array.isArray(payload.months)) {
       console.warn('[SYNC] payload do Firestore vazio ou inválido — abortando.');
       return;
@@ -1417,7 +1434,7 @@ async function ressincronizarEnergiaDia(dataDiaStr) {
     if (t.linha502) { min2 += t.linha502.minRodando || 0; kwh2 += t.linha502.kwh || 0; }
   });
 
-  const payload = await getPayloadFirestore(true); // sempre busca fresco antes de gravar
+  const payload = await getPayloadFirestore(true, true); // sempre busca fresco antes de gravar (nunca o cache)
   if (!payload || !Array.isArray(payload.months)) {
     return { ok: false, erro: 'Payload do Firestore vazio ou inválido' };
   }

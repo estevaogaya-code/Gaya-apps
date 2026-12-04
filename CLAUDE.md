@@ -1,5 +1,20 @@
 # Gaya-apps — regras para sessões do Claude Code
 
+## Estrutura
+- **Raiz** (`server.js`, `receitas.js`, `misturador.js`, `public/`, `clp/`): dashboard SCADA /
+  Histórico Cimento Gaúcho, no servidor `serverhipersul` (10.0.0.222).
+- **`apps/`**: demais apps (Firebase e HTML local). Ver `apps/README.md` (onde roda e deploy).
+  - `cimento-gaucho/` (Firebase `estoque-cimento-gaucho`), `rastreabilidade-2026/`,
+    `vibracao/`, `manutencao-pro-v3/` (HTML único, sem deploy).
+- **Padrão visual obrigatório** em todo app: rodapé "© 2026 Gaya Engenharia — Todos os direitos
+  reservados. Desenvolvido por Gaya Engenharia."; apps "Cimento Gaúcho" também com logo da
+  Cimento Gaúcho + Gaya no cabeçalho; PDFs com logos na 1ª página e copyright em todas.
+- **Deploy Firebase** é feito pelo usuário no PC (`firebase deploy --only hosting` na pasta do app);
+  a sessão na nuvem não tem login no Firebase.
+- `rastreabilidade-2026/public/boletim-template.pdf` não é versionado (fica no OneDrive).
+
+## Regras
+
 - **Fonte única:** a branch `main` é o que roda no servidor (`serverhipersul`, pasta
   `~/Historico_Cimento_Gaucho`, PM2 `principal`). Toda sessão parte da `main` atual.
   Ao terminar, a mudança volta para a `main` (pull request ou fast-forward combinado com o

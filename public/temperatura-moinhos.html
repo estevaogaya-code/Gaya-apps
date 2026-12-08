@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Temperatura de Saída dos Moinhos</title>
+<!--
+  Tela do operador do forno: temperatura dos gases na SAÍDA dos moinhos 501 e 502.
+  Dados (sem escrita no CLP), lidos a cada 3 s:
+    GET /api/dados   -> ea_501bm140_tt_u09 / ea_502bm140_tt_u09  (EA_50xBM140_TT_U09_AJUSTE[9], °C)
+    GET /api/status  -> m501bm140 / m502bm140 .ligado            (M50xBM140.6, retorno de ligado)
+  Alarme: temperatura abaixo de 60 °C (ou ?min=NN na URL) com o moinho correspondente rodando.
+  Leitura fora de -50..400 °C = falha do sensor; leitura com mais de 30 s = dados parados.
+-->
+<style>
+  :root{ --bg:#05070c; --card:#0d121c; --borda:#1d2636; --txt:#e8eef7; --dim:#8090a8;
+         --c501:#5b9bd5; --c502:#4ade80; --bad:#ef4444; --warn:#f59e0b; --ok:#22c55e; }
+  *{box-sizing:border-box;}
+  html,body{height:100%;}
+  body{margin:0; background:var(--bg); color:var(--txt); font-family:"Segoe UI",Roboto,Arial,sans-serif; display:flex; flex-direction:column; min-height:100vh;}
+  header{display:flex; align-items:center; gap:14px; padding:10px 18px; background:#0b1120; border-bottom:2px solid #e3b505; flex-wrap:wrap;}
+  header h1{margin:0; font-size:20px; font-weight:700;}
+  header h1 span{display:block; font-size:13px; font-weight:400; color:var(--dim);}
+  .esp{flex:1;}
+  #relogio{font-size:22px; font-weight:700; font-variant-numeric:tabular-nums;}
+  .btn{background:var(--card); color:var(--txt); border:1px solid var(--borda); padding:8px 12px; border-radius:8px; font-size:14px; font-weight:600; cursor:pointer;}
+  .btn.ativo{border-color:var(--ok); color:var(--ok);}
+  #conn{font-size:13px; padding:6px 12px; border-radius:20px; font-weight:700; display:flex; align-items:center; gap:6px;}
+  #conn .dot{width:9px; height:9px; border-radius:50%;}
+  .conn-ok{background:#0f2e1c; color:var(--ok);} .conn-ok .dot{background:var(--ok);}
+  .conn-bad{background:#2e1414; color:var(--bad);} .conn-bad .dot{background:var(--bad); animation:pisca 1s infinite;}
+
+  main{flex:1; display:grid; grid-template-rows:1fr 1fr; gap:14px; padding:14px 18px; min-width:0;}
+  .moinho{min-width:0;}
+  @media (min-aspect-ratio: 16/8){ main{grid-template-rows:none; grid-template-columns:1fr 1fr;} }
+  .moinho{background:var(--card); border:3px solid var(--borda); border-radius:18px; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:10px; text-align:center; position:relative; transition:border-color .3s;}
+  .moinho .nome{font-size:min(6vh,8vw,64px); font-weight:800; font-style:italic; letter-spacing:1px;}
+  .moinho .temp{font-size:min(19vh,26vw,230px); font-weight:800; line-height:1; font-variant-numeric:tabular-nums; margin:4px 0;}
+  .moinho .temp small{font-size:.4em; margin-left:.15em;}
+  .m501 .nome,.m501 .temp{color:var(--c501);} .m502 .nome,.m502 .temp{color:var(--c502);}
+  .linha{display:flex; gap:10px; flex-wrap:wrap; justify-content:center; align-items:center;}
+  .pill{font-size:min(2.2vh,3.8vw,22px); font-weight:700; padding:6px 14px; border-radius:30px;}
+  .p-on{background:#0f2e1c; color:var(--ok);} .p-off{background:#1a2233; color:var(--dim);}
+  .p-warn{background:#332405; color:var(--warn);} .p-bad{background:#4a1111; color:#fecaca;}
+  .msg{font-size:min(3.4vh,5vw,36px); font-weight:800; margin-top:8px; min-height:1.2em;}
+  /* Alarme: temperatura baixa com o moinho rodando */
+  .moinho.alarme{border-color:var(--bad); animation:fundo 1s infinite;}
+  .moinho.alarme .temp,.moinho.alarme .nome{color:#fff;}
+  .moinho.alarme .msg{color:#fff;}
+  .moinho.falha{border-color:var(--warn);}
+  .moinho.falha .msg{color:var(--warn);}
+  @keyframes fundo{0%,100%{background:#7f1d1d}50%{background:#2a0b0b}}
+  @keyframes pisca{0%,100%{opacity:1}50%{opacity:.3}}
+  .rodape{display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:0 18px 10px; font-size:13px; color:var(--dim);}
+</style>
+</head>
+<body>
+<header>
+  <h1>Temperatura de Saída dos Moinhos<span>Operador do forno · alarme abaixo de <b id="lim">60</b> °C com o moinho rodando</span></h1>
+  <div class="esp"></div>
+  <div id="relogio">--:--:--</div>
+  <div id="conn" class="conn-bad"><span class="dot"></span>conectando…</div>
+  <button class="btn" id="btn-som" title="O navegador só toca som depois de um clique na tela">🔇 Ativar som</button>
+  <button class="btn" id="btn-tela">⛶ Tela cheia</button>
+</header>
+
+<main>
+  <section class="moinho m501" id="m-501">
+    <div class="nome">SAÍDA MOINHO 501</div>
+    <div class="temp" id="t-501">—<small>°C</small></div>
+    <div class="linha" id="s-501"></div>
+    <div class="msg" id="msg-501"></div>
+  </section>
+  <section class="moinho m502" id="m-502">
+    <div class="nome">SAÍDA MOINHO 502</div>
+    <div class="temp" id="t-502">—<small>°C</small></div>
+    <div class="linha" id="s-502"></div>
+    <div class="msg" id="msg-502"></div>
+  </section>
+</main>
+<div class="rodape"><span id="ts"></span><span>Sensores: TEMP GASES SAÍDA MOINHO 501BM140 / 502BM140 (TT_U09)</span></div>
+
+<script>
+(function(){
+  'use strict';
+  var params = new URLSearchParams(location.search);
+  var LIMITE = Number(params.get('min')) > 0 ? Number(params.get('min')) : 60;  // °C
+  var PARADO_MS = 30000;                                                        // leitura mais velha que isso = dados parados
+  var LINHAS = ['501', '502'];
+  var somAtivo = false, audio = null, timer = null;
+  function $(id){ return document.getElementById(id); }
+  function pill(cls, t){ return '<span class="pill ' + cls + '">' + t + '</span>'; }
+  $('lim').textContent = LIMITE;
+
+  function relogio(){ $('relogio').textContent = new Date().toLocaleTimeString('pt-BR'); }
+  relogio(); setInterval(relogio, 1000);
+  $('btn-tela').addEventListener('click', function(){
+    if (document.fullscreenElement) document.exitFullscreen(); else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
+  });
+
+  // Som do alarme: bip curto a cada 2 s enquanto houver alarme (só depois de o operador ativar)
+  $('btn-som').addEventListener('click', function(){
+    somAtivo = !somAtivo;
+    if (somAtivo && !audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { somAtivo = false; } }
+    if (audio && audio.state === 'suspended') audio.resume();
+    $('btn-som').textContent = somAtivo ? '🔔 Som ligado' : '🔇 Ativar som';
+    $('btn-som').classList.toggle('ativo', somAtivo);
+  });
+  function bip(){
+    if (!somAtivo || !audio) return;
+    var o = audio.createOscillator(), g = audio.createGain();
+    o.type = 'square'; o.frequency.value = 880; g.gain.value = 0.15;
+    o.connect(g); g.connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.35);
+  }
+  var emAlarme = false;
+  setInterval(function(){ if (emAlarme) bip(); }, 2000);
+
+  async function ler(){
+    clearTimeout(timer);
+    try {
+      var r = await Promise.all([
+        fetch('/api/dados', { cache: 'no-store' }).then(function(x){ return x.json(); }),
+        fetch('/api/status', { cache: 'no-store' }).then(function(x){ return x.json(); }),
+      ]);
+      render(r[0], r[1]);
+    } catch (e) {
+      $('conn').className = 'conn-bad'; $('conn').innerHTML = '<span class="dot"></span>sem servidor';
+      LINHAS.forEach(function(L){
+        $('m-' + L).className = 'moinho m' + L + ' falha';
+        $('msg-' + L).textContent = 'SEM COMUNICAÇÃO COM O SERVIDOR';
+      });
+      emAlarme = false;
+    }
+    timer = setTimeout(ler, 3000);
+  }
+
+  function render(dados, status){
+    var agora = Date.now(), algumAlarme = false, maisNovo = 0;
+    LINHAS.forEach(function(L){
+      var a = dados['ea_' + L + 'bm140_tt_u09'] || {}, d = status['m' + L + 'bm140'] || {};
+      var v = a.valor == null ? null : Number(a.valor);
+      var parado = !a.ts || agora - a.ts > PARADO_MS || a.qualidade !== 'Good';
+      var falhaSensor = v == null || !isFinite(v) || v < -50 || v > 400;
+      var rodando = d.ligado === true;
+      if (a.ts > maisNovo) maisNovo = a.ts;
+
+      $('t-' + L).innerHTML = (falhaSensor ? '—' : v.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })) + '<small>°C</small>';
+      var s = [rodando ? pill('p-on', '● MOINHO RODANDO') : pill('p-off', '○ MOINHO PARADO')];
+      var cls = '', msg = '';
+      if (parado) { cls = 'falha'; msg = 'DADOS PARADOS — CONFIRA NO SUPERVISÓRIO'; s.push(pill('p-warn', 'SEM LEITURA ATUAL')); }
+      else if (falhaSensor) { cls = 'falha'; msg = 'FALHA NO SENSOR DE TEMPERATURA'; s.push(pill('p-warn', 'SENSOR')); }
+      else if (rodando && v < LIMITE) { cls = 'alarme'; msg = '⚠ TEMPERATURA BAIXA — ABAIXO DE ' + LIMITE + ' °C'; algumAlarme = true; }
+      else if (rodando) s.push(pill('p-on', 'NORMAL'));
+      $('m-' + L).className = 'moinho m' + L + (cls ? ' ' + cls : '');
+      $('s-' + L).innerHTML = s.join('');
+      $('msg-' + L).textContent = msg;
+    });
+    emAlarme = algumAlarme;
+    var velho = !maisNovo || agora - maisNovo > PARADO_MS;
+    $('conn').className = velho ? 'conn-bad' : 'conn-ok';
+    $('conn').innerHTML = '<span class="dot"></span>' + (velho ? 'CLP sem leitura' : 'CLP online');
+    $('ts').textContent = maisNovo ? 'Leitura do CLP às ' + new Date(maisNovo).toLocaleTimeString('pt-BR') : '';
+  }
+
+  ler();
+})();
+</script>
+</body>
+</html>

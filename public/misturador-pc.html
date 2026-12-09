@@ -226,6 +226,7 @@
   function rotulo(chave){ var m = ((dados && dados.materiais) || []).find(function(x){ return x.chave === chave; }); return m ? m.rotulo : chave; }
   // Número da batelada no CLP (MX22_BAT_SEQ); registro que juntou várias mostra a faixa
   function numBat(r){
+    if (r.manual) return 'M' + (r.manualSeq || '');
     if (r.seq == null) return '—';
     var n = r.bateladas || 1;
     return n > 1 ? (r.seq - n + 1) + '–' + r.seq : String(r.seq);
@@ -239,16 +240,19 @@
   });
 
   // Cápsulas: o relé de campo alterna 5 s fluidizando / 5 s aberta enquanto o CLP manda abrir
+  // Seletora desligada: válvulas pela botoeira local (o CLP não comanda) — aberta sem comando é normal
+  function modoLocal(){ var s = dados && dados.estado && dados.estado.seletora; return !!(s && s.configurada && s.habilitada === false); }
   function pillCapsula(v){
     if (!v || v.erro) return pill('p-bad', 'SEM LEITURA');
     if (v.comandoAbrir) return v.aberta ? pill('p-on', '● ABERTA') : pill('p-on', '◐ FLUIDIZANDO');
-    if (v.aberta) return pill('p-warn', '◐ FECHANDO');
+    if (v.aberta) return modoLocal() ? pill('p-on', '● ABERTA (LOCAL)') : pill('p-warn', '◐ FECHANDO');
     return v.fechada ? pill('p-off', '○ FECHADA') : pill('p-warn', 'SEM POSIÇÃO');
   }
   function pillDescarga(v){
     if (!v || v.erro) return pill('p-bad', 'SEM LEITURA');
     if (v.aberta && v.comandoAbrir) return pill('p-on', '● ABERTA');
     if (v.fechada && !v.comandoAbrir) return pill('p-off', '○ FECHADA');
+    if (v.aberta && !v.comandoAbrir && modoLocal()) return pill('p-on', '● ABERTA (LOCAL)');
     return v.comandoAbrir ? pill('p-warn', '◐ ABRINDO') : pill('p-warn', '◐ FECHANDO');
   }
 
@@ -296,6 +300,15 @@
           '<div class="prog"><div class="f" style="width:' + p + '%"></div><div class="t">' + kg(d.dosado) + ' de ' + kg(d.alvo) + ' kg</div></div>';
       }
       $('dosagem').innerHTML = h;
+    }
+    // Ciclo manual pela botoeira local (seletora desligada): o servidor acompanha balança e fins de curso
+    var mn = dados.manual, selOff = e && e.seletora && e.seletora.configurada && e.seletora.habilitada === false;
+    if (mn && (selOff || mn.pendenteKg > 0 || mn.descarregando)) {
+      var det = Object.keys(mn.pendente || {}).filter(function(k){ return mn.pendente[k] >= 1; }).map(function(k){ return esc(rotulo(k)) + ' ' + kg(mn.pendente[k]) + ' kg'; }).join(' · ');
+      $('dosagem').innerHTML += '<div class="aviso">✋ <b>Ciclo manual (botoeira local)</b> — ' +
+        (mn.descarregando ? 'descarregando pela FG051…' : mn.carregando ? 'carregando pela cápsula ' + esc(mn.carregando) + '…' : 'aguardando carga ou descarga') +
+        (mn.pendenteKg > 0 ? '<br>Na balança, já registrado: ' + kg(mn.pendenteKg) + ' kg (' + det + ')' : '') +
+        '<br><small>A descarga vira uma batelada MANUAL (M) com o peso real.</small></div>';
     }
     var alms = (d && d.alarmes) || [];
     document.body.classList.toggle('alarme', alms.length > 0);
@@ -362,7 +375,7 @@
 
     // Válvula comandada fechada mas com fim de curso de aberta por mais de 15 s
     var agoraMs = Date.now();
-    est.concat((e && e.descargas) || []).forEach(function(v){ var ruim = !v.comandoAbrir && v.aberta; if (ruim) { if (!desde[v.fg]) desde[v.fg] = agoraMs; } else delete desde[v.fg]; });
+    est.concat((e && e.descargas) || []).forEach(function(v){ var ruim = !v.comandoAbrir && v.aberta && !modoLocal(); if (ruim) { if (!desde[v.fg]) desde[v.fg] = agoraMs; } else delete desde[v.fg]; });
     var al = Object.keys(desde).filter(function(fg){ return agoraMs - desde[fg] > 15000; });
     $('aviso').innerHTML = al.length ? '<div class="aviso">Válvula aberta sem comando: ' + al.join(', ') + '. Confira o fim de curso ou o comando manual.</div>' : '';
     $('ts').textContent = e ? 'Leitura do CLP às ' + new Date(e.ts).toLocaleTimeString('pt-BR') : 'O servidor começa a ler o CLP quando esta tela é aberta — aguarde alguns segundos.';

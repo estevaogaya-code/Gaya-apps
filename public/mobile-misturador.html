@@ -259,19 +259,16 @@ window.gayaRodapeHTML = function () {
   function rotulo(chave){ var m = ((dados && dados.materiais) || []).find(function(x){ return x.chave === chave; }); return m ? m.rotulo : chave; }
 
   // Cápsulas: o relé de campo alterna 5 s fluidizando / 5 s aberta enquanto o CLP manda abrir
-  // Seletora desligada: válvulas pela botoeira local (o CLP não comanda) — aberta sem comando é normal
-  function modoLocal(){ var s = dados && dados.estado && dados.estado.seletora; return !!(s && s.configurada && s.habilitada === false); }
   function pillCapsula(v){
     if (!v || v.erro) return pill('p-bad', 'SEM LEITURA');
     if (v.comandoAbrir) return v.aberta ? pill('p-on', '● ABERTA') : pill('p-on', '◐ FLUIDIZANDO');
-    if (v.aberta) return modoLocal() ? pill('p-on', '● ABERTA (LOCAL)') : pill('p-warn', '◐ FECHANDO');
+    if (v.aberta) return pill('p-warn', '◐ FECHANDO');
     return v.fechada ? pill('p-off', '○ FECHADA') : pill('p-warn', 'SEM POSIÇÃO');
   }
   function pillDescarga(v){
     if (!v || v.erro) return pill('p-bad', 'SEM LEITURA');
     if (v.aberta && v.comandoAbrir) return pill('p-on', '● ABERTA');
     if (v.fechada && !v.comandoAbrir) return pill('p-off', '○ FECHADA');
-    if (v.aberta && !v.comandoAbrir && modoLocal()) return pill('p-on', '● ABERTA (LOCAL)');
     return v.comandoAbrir ? pill('p-warn', '◐ ABRINDO') : pill('p-warn', '◐ FECHANDO');
   }
 
@@ -319,15 +316,6 @@ window.gayaRodapeHTML = function () {
       }
       h += '<div class="linha" style="margin-top:6px"><span>Bateladas concluídas (contador do CLP)</span><b>' + kg(d.batSeq) + '</b></div>';
       $('dosagem').innerHTML = h;
-    }
-    // Ciclo manual pela botoeira local (seletora desligada): o servidor acompanha balança e fins de curso
-    var mn = dados.manual, selOff = e && e.seletora && e.seletora.configurada && e.seletora.habilitada === false;
-    if (mn && (selOff || mn.pendenteKg > 0 || mn.descarregando)) {
-      var det = Object.keys(mn.pendente || {}).filter(function(k){ return mn.pendente[k] >= 1; }).map(function(k){ return esc(rotulo(k)) + ' ' + kg(mn.pendente[k]) + ' kg'; }).join(' · ');
-      $('dosagem').innerHTML += '<div class="aviso">✋ <b>Ciclo manual (botoeira local)</b> — ' +
-        (mn.descarregando ? 'descarregando pela FG051…' : mn.carregando ? 'carregando pela cápsula ' + esc(mn.carregando) + '…' : 'aguardando carga ou descarga') +
-        (mn.pendenteKg > 0 ? '<br>Na balança, já registrado: ' + kg(mn.pendenteKg) + ' kg (' + det + ')' : '') +
-        '<br><small>A descarga vira uma batelada MANUAL (M) com o peso real.</small></div>';
     }
     var alms = (d && d.alarmes) || [];
     $('alarmes').innerHTML = alms.length ? alms.map(function(a){
@@ -379,7 +367,7 @@ window.gayaRodapeHTML = function () {
 
     // Válvula comandada fechada mas com fim de curso de aberta por mais de 15 s
     var agoraMs = Date.now();
-    est.concat((e && e.descargas) || []).forEach(function(v){ var ruim = !v.comandoAbrir && v.aberta && !modoLocal(); if (ruim) { if (!desde[v.fg]) desde[v.fg] = agoraMs; } else delete desde[v.fg]; });
+    est.concat((e && e.descargas) || []).forEach(function(v){ var ruim = !v.comandoAbrir && v.aberta; if (ruim) { if (!desde[v.fg]) desde[v.fg] = agoraMs; } else delete desde[v.fg]; });
     var al = Object.keys(desde).filter(function(fg){ return agoraMs - desde[fg] > 15000; });
     $('aviso').innerHTML = al.length ? '<div class="aviso">Válvula aberta sem comando: ' + al.join(', ') + '. Confira o fim de curso ou o comando manual.</div>' : '';
     $('ts').textContent = e ? 'Leitura do CLP às ' + new Date(e.ts).toLocaleTimeString('pt-BR') : 'O servidor começa a ler o CLP quando esta tela é aberta — aguarde alguns segundos.';
@@ -662,10 +650,10 @@ window.gayaRodapeHTML = function () {
         if (!bats.length){ doc.setFontSize(10); doc.text('Sem bateladas no dia.', 14, 26); }
         else {
           var corpoB = bats.map(function(r){
-            var n = r.bateladas || 1, num = r.manual ? 'M' + (r.manualSeq || '') : r.seq == null ? '—' : (n > 1 ? (r.seq - n + 1) + '–' + r.seq : String(r.seq));
-            var desvio = r.manual ? null : (r.totalKg / (B.batelada * n) - 1) * 100;
+            var n = r.bateladas || 1, num = r.seq == null ? '—' : (n > 1 ? (r.seq - n + 1) + '–' + r.seq : String(r.seq));
+            var desvio = (r.totalKg / (B.batelada * n) - 1) * 100;
             return [num, new Date(r.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), r.receita || '—']
-              .concat(matsB.map(function(m){ return r.kg && r.kg[m] ? fmtN(r.kg[m], 0) : '—'; }), [fmtN(r.totalKg, 0), desvio == null ? 'manual' : (desvio >= 0 ? '+' : '') + fmtN(desvio, 1) + '%']);
+              .concat(matsB.map(function(m){ return r.kg && r.kg[m] ? fmtN(r.kg[m], 0) : '—'; }), [fmtN(r.totalKg, 0), (desvio >= 0 ? '+' : '') + fmtN(desvio, 1) + '%']);
           });
           var somaB = function(f){ return bats.reduce(function(s, r){ return s + (f(r) || 0); }, 0); };
           corpoB.push(['TOTAL', '', ''].concat(matsB.map(function(m){ return fmtN(somaB(function(r){ return (r.kg || {})[m]; }), 0); }), [fmtN(somaB(function(r){ return r.totalKg; }), 0), '']));
@@ -677,7 +665,7 @@ window.gayaRodapeHTML = function () {
                 var v = parseFloat(String(d.cell.raw).replace(',', '.')); if (Math.abs(v) > 10) d.cell.styles.textColor = [200, 30, 30];
               }
             } });
-          nota('Desvio em relação a ' + fmtN(B.batelada, 0) + ' kg por batelada (tolerância 10%, em vermelho acima disso). Nº M = batelada manual (botoeira local), peso real descarregado.', fimY() + 5);
+          nota('Desvio em relação a ' + fmtN(B.batelada, 0) + ' kg por batelada (tolerância 10%, em vermelho acima disso).', fimY() + 5);
         }
       }
 

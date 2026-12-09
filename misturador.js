@@ -31,16 +31,6 @@
  * GET /api/misturador/boletim?inicio&fim devolve os dados do boletim (PDF gerado na tela);
  * dadosFirestore() monta o documento producao/misturador que o server.js publica para o app.
  *
- * Ciclo manual (seletora desligada, válvulas pela botoeira local, sem passar pelo CLP):
- * a cada ciclo o servidor lê a balança e os fins de curso (V600FGxxx .0 fechada / .1 aberta).
- *   - carga: cápsula aberta (relé de ciclo abre/fecha 5 s) até ficar 15 s fechada -> ganho de
- *     peso nesse trecho vai para o material da cápsula (uma cápsula por vez);
- *   - interrupção da automática no meio da pesagem: o que já está na balança entra pela receita ativa;
- *   - descarga FG051 aberta até ficar 10 s fechada -> batelada MANUAL = peso descarregado, com o
- *     material na proporção do que foi carregado (sem carga conhecida: pela receita ativa).
- *   Registrada em misturador_bateladas.json com manual: true (numeração M1, M2...), entra no dia
- *   como as automáticas. O estado do ciclo em andamento fica salvo (sobrevive a restart).
- *
  * O resto da tela (balança, válvulas, misturador) só é lido com a tela aberta.
  */
 'use strict';
@@ -70,12 +60,6 @@ const TENSAO_V = 380, FREQ_NOM = 60, FP = 0.85, GAP_MAX_MS = 120000; // energia:
 // Tensão no motor pela curva V/f do inversor (corrente lida é a do motor)
 const tensaoMotor = hz => (hz == null || !Number.isFinite(Number(hz)) ? TENSAO_V : TENSAO_V * Math.min(1, Math.max(0, Number(hz)) / FREQ_NOM));
 const potenciaKw = (a, hz) => Math.max(0, Number(a) || 0) * tensaoMotor(hz) * Math.sqrt(3) * FP / 1000;
-// Ciclo manual (botoeira local): tempos e limiares
-const MAN_FECHADA_MS = 15000;   // cápsula fechada por mais que isso = fim da carga daquele material (relé de ciclo: 5 s)
-const MAN_DESC_FECHADA_MS = 10000; // FG051 fechada por mais que isso = fim da descarga
-const MAN_GANHO_MIN = 20;       // kg: ganho menor que isso é ruído da balança
-const MAN_DESC_MIN = 50;        // kg: descarga menor que isso não vira batelada
-const VAZIO_KG = 100;           // balança vazia (mesmo MX22_VAZIO do CLP)
 const diaDe = ts => { const d = new Date(ts); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const PASSOS = { 0: 'Parado', 10: 'Aguardando balança vazia / condições', 20: 'Próximo produto', 22: 'Escolhendo cápsula',
   25: 'Dosando', 30: 'Estabilizando', 40: 'Descarregando', 45: 'Registrando batelada', 90: 'PAUSA — sem cápsula com material' };
@@ -135,9 +119,6 @@ function criarMisturador(opts) {
   let hist = { ultimoSeq: null, ultimoAcum: null, registros: [], energia: {} };
   try { hist = { ...hist, ...JSON.parse(fs.readFileSync(ARQ_HIST, 'utf8')) }; } catch (_) {}
   if (!hist.energia || typeof hist.energia !== 'object') hist.energia = {};
-  if (!hist.manual || typeof hist.manual !== 'object') hist.manual = {};
-  const man = hist.manual;   // { pend:{material:kg}, seg:{cap,p0,ult}, desc:{p0,ult}, pesoRepouso, seq }
-  if (!man.pend) man.pend = {};
   // Registros antigos sem número da batelada (MX22_BAT_SEQ): reconstitui de trás para frente
   if (hist.ultimoSeq != null && hist.registros.some(r => r.seq == null)) {
     let cur = hist.ultimoSeq;
@@ -231,92 +212,6 @@ function criarMisturador(opts) {
     }
   }
 
-  // ── Ciclo manual (botoeira local, seletora desligada) ─────────────────────
-  // Material da receita ativa: { material: fração } (última receita gravada com esse nome)
-  function fracoesReceitaAtiva() {
-    const seqs = Object.keys(config.receitas).map(Number).sort((a, b) => b - a);
-    const k = seqs.find(q => config.receitas[q] && config.receitas[q].nome === config.receitaAtual);
-    const r = k != null ? config.receitas[k] : null;
-    if (!r || !r.produtos || !Array.isArray(r.pct)) return {};
-    const f = {}; Object.entries(r.produtos).forEach(([i, m]) => { const v = Number(r.pct[Number(i) - 1]) || 0; if (m && v > 0) f[m] = (f[m] || 0) + v; });
-    return f;
-  }
-  const somaKg = o => Object.values(o).reduce((a, b) => a + b, 0);
-  const aberta = v => v != null && (bit(v, 1) || !bit(v, 0));   // relé de ciclo: conta "não fechada" como aberta
-  let selAnterior = null, pesoAnterior = null;
-
-  function registrarManual(t, descarregado) {
-    let kg = {}, origem = 'carga';
-    const pend = somaKg(man.pend);
-    if (pend > 0) Object.entries(man.pend).forEach(([m, v]) => { kg[m] = descarregado * v / pend; });
-    else {
-      origem = 'receita';
-      Object.entries(fracoesReceitaAtiva()).forEach(([m, f]) => { kg[m] = descarregado * f; });
-      if (!Object.keys(kg).length) { kg = { 'Sem material': descarregado }; origem = 'sem_receita'; }
-    }
-    man.seq = (man.seq || 0) + 1;
-    hist.registros.push({ ts: t, seq: null, manual: true, manualSeq: man.seq, bateladas: 1, kg, totalKg: descarregado,
-      receita: config.receitaAtual || null, rcp: null, origem });
-    hist.registros = hist.registros.filter(r => r.ts >= t - DIAS_HIST * 86400000);
-    // o que sobrou na balança continua como carga pendente (mesma proporção)
-    if (pend > 0) Object.keys(man.pend).forEach(m => { man.pend[m] = Math.max(0, man.pend[m] - kg[m]); });
-    console.log(`[MISTURADOR] batelada MANUAL M${man.seq}: ${Math.round(descarregado)} kg (${origem})`, kg);
-  }
-
-  async function lerManual(PLC) {
-    const sel = await lerTag(PLC, env.MISTURADOR_SELETORA || TAG_SELETORA);
-    const peso = await lerTag(PLC, 'EA_600WF023_WT_U01_AJUSTE[9]');
-    const caps = [];
-    for (const c of CAPSULAS) caps.push({ id: c.id, v: await lerTag(PLC, `V${c.fg}`) });
-    const vDesc = await lerTag(PLC, `V${DESCARGAS[0]}`);
-    if (sel == null || peso == null || vDesc == null || caps.some(c => c.v == null)) return;   // leitura incompleta: não decide nada
-    const t = agora(), p = Number(peso), manualAtivo = !sel;
-    const pAntes = pesoAnterior != null ? pesoAnterior : p;
-    let mudou = false;
-
-    // automática desligada no meio da pesagem: o que já está na balança entra pela receita ativa
-    if (selAnterior === true && manualAtivo && p > VAZIO_KG && somaKg(man.pend) === 0) {
-      Object.entries(fracoesReceitaAtiva()).forEach(([m, f]) => { man.pend[m] = p * f; });
-      if (somaKg(man.pend) > 0) { console.log(`[MISTURADOR] automática interrompida com ${Math.round(p)} kg na balança (entra no ciclo manual)`); mudou = true; }
-    }
-
-    const fechaSeg = pesoFim => {
-      const g = pesoFim - man.seg.p0, mat = config.capsulas[man.seg.cap] || '';
-      if (g >= MAN_GANHO_MIN) { const k = mat || 'Sem material'; man.pend[k] = (man.pend[k] || 0) + g; console.log(`[MISTURADOR] manual: carga ${man.seg.cap} +${Math.round(g)} kg (${k})`); }
-      man.seg = null; mudou = true;
-    };
-
-    if (manualAtivo) {
-      const descAberta = aberta(vDesc);
-      // ── carga pelas cápsulas (uma por vez)
-      const abertas = caps.filter(c => aberta(c.v)).map(c => c.id);
-      if (man.seg && (descAberta || (abertas.length && !abertas.includes(man.seg.cap)))) fechaSeg(pAntes);
-      if (!man.seg && abertas.length && !descAberta) {
-        man.seg = { cap: abertas[0], p0: man.pesoRepouso != null ? man.pesoRepouso : pAntes, ult: t }; mudou = true;
-      } else if (man.seg) {
-        if (abertas.includes(man.seg.cap)) man.seg.ult = t;
-        else if (t - man.seg.ult >= MAN_FECHADA_MS) fechaSeg(p);
-      }
-      // ── descarga FG051
-      if (descAberta) {
-        if (!man.desc) { man.desc = { p0: pAntes, ult: t }; mudou = true; }
-        else man.desc.ult = t;
-      } else if (man.desc && t - man.desc.ult >= MAN_DESC_FECHADA_MS) {
-        const d = man.desc.p0 - p;
-        if (d >= MAN_DESC_MIN) registrarManual(t, d);
-        if (p < VAZIO_KG) man.pend = {};
-        man.desc = null; mudou = true;
-      }
-      if (!abertas.length && !descAberta) man.pesoRepouso = p;
-    } else if (man.seg || man.desc) {
-      man.seg = null; man.desc = null; mudou = true;   // seletora ligada: a automática assume
-    }
-    if (!manualAtivo && p < VAZIO_KG && somaKg(man.pend) > 0) { man.pend = {}; mudou = true; }
-
-    selAnterior = !!sel; pesoAnterior = p;
-    if (mudou) await salvar(ARQ_HIST, hist);
-  }
-
   // Chamado pelo server.js a cada ciclo
   async function lerCiclo(PLC) {
     ultimoCiclo = agora();
@@ -326,7 +221,6 @@ function criarMisturador(opts) {
     }
     try { await lerBateladas(PLC); } catch (e) { console.error('[MISTURADOR] bateladas:', e.message); }
     try { await lerEnergia(PLC); } catch (e) { console.error('[MISTURADOR] energia:', e.message); }
-    try { await lerManual(PLC); } catch (e) { console.error('[MISTURADOR] ciclo manual:', e.message); }
     if (agora() - ultimoInteresse > interesseMs) return;
     const n = v => (v == null ? null : Number(v));
     const peso = n(await lerTag(PLC, 'EA_600WF023_WT_U01_AJUSTE[9]'));
@@ -441,7 +335,6 @@ function criarMisturador(opts) {
       capsulas: CAPSULAS.map(c => ({ ...c, material: config.capsulas[c.id] || '', rotulo: rotuloDe(config.capsulas[c.id]) })),
       receitasMix, receitaAtual: config.receitaAtual, receitasClp: config.receitas,
       hoje, ultimos: hist.registros.slice(-10).reverse(),
-      manual: { pendente: man.pend, pendenteKg: somaKg(man.pend), carregando: man.seg ? man.seg.cap : null, descarregando: !!man.desc },
     });
   });
 
@@ -453,11 +346,10 @@ function criarMisturador(opts) {
   function dadosBoletim(inicio, fim) {
     const regs = hist.registros.filter(r => r.ts >= inicio && r.ts < fim);
     const dias = {};
-    const novoDia = data => ({ data, bateladas: 0, manuais: 0, totalKg: 0, kg: {}, receitas: {}, kwh: null, minLigado: null, minAuto: null, seqIni: null, seqFim: null });
+    const novoDia = data => ({ data, bateladas: 0, totalKg: 0, kg: {}, receitas: {}, kwh: null, minLigado: null, minAuto: null, seqIni: null, seqFim: null });
     for (const r of regs) {
       const k = diaDe(r.ts), x = dias[k] || (dias[k] = novoDia(k));
       x.bateladas += r.bateladas || 0; x.totalKg += r.totalKg || 0;
-      if (r.manual) x.manuais += r.bateladas || 1;
       Object.entries(r.kg || {}).forEach(([m, v]) => { x.kg[m] = (x.kg[m] || 0) + v; });
       const nome = r.receita || '—', rc = x.receitas[nome] || (x.receitas[nome] = { bateladas: 0, kg: 0 });
       rc.bateladas += r.bateladas || 0; rc.kg += r.totalKg || 0;
@@ -478,7 +370,7 @@ function criarMisturador(opts) {
       rotulos: Object.fromEntries(MATERIAIS.map(m => [m.chave, m.rotulo])),
       energiaDesde: Object.keys(hist.energia).sort()[0] || null,
       dias: Object.values(dias).sort((a, b) => a.data.localeCompare(b.data)),
-      bateladas: regs.map(r => ({ ts: r.ts, seq: r.seq, bateladas: r.bateladas, totalKg: r.totalKg, kg: r.kg, receita: r.receita, ...(r.manual ? { manual: true, manualSeq: r.manualSeq } : {}) })),
+      bateladas: regs.map(r => ({ ts: r.ts, seq: r.seq, bateladas: r.bateladas, totalKg: r.totalKg, kg: r.kg, receita: r.receita })),
     };
   }
   // Produção do dia = Pozomix 7510 MIX da aba Saídas do app (valor do balanceiro, corrigido

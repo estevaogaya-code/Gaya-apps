@@ -26,7 +26,6 @@ const PAYLOAD = {
 async function montar(o = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mix-'));
   if (o.hist) fs.writeFileSync(path.join(dir, 'misturador_bateladas.json'), JSON.stringify(o.hist));
-  if (o.config) fs.writeFileSync(path.join(dir, 'misturador_config.json'), JSON.stringify(o.config));
   const mem = {
     'EA_600WF023_WT_U01_AJUSTE[9]': 512.4, 'EA_REDE_600MX022_VELOCIDADE_AJUSTE[9]': 30, 'EA_REDE_600MX022_CORRENTE_AJUSTE[9]': 4.27,
     M600MX022: B(5) | B(6) | B(8),
@@ -249,93 +248,5 @@ test('boletim: produção vem da aba Saídas (balanceiro), CLP fica em totalKgCl
     assert.equal(t.m.comSaidas(b, null).fonteProducao, 'clp');      // sem Firestore: só CLP
     p.months[0].saidas[0].pozo7510mix = 2.995;                        // igual ao pesado: não marca correção
     assert.ok(!t.m.comSaidas(b, p).dias[0].corrigido);
-  } finally { await t.fechar(); }
-});
-
-// ── Ciclo manual (botoeira local) ────────────────────────────────────────────
-const CFG_MAN = { capsulas: { '7.1': 'Cinza', '7.2': 'Cinza', '7.3': 'Cinza Pampa-Sul', '7.4': 'Cinza Pampa-Sul' }, receitaAtual: 'R50',
-  receitas: { 5: { nome: 'R50', produtos: { 1: 'Cinza', 2: 'Cinza Pampa-Sul' }, pct: [0.5, 0.5, 0, 0] } } };
-async function passo(t, mem, ms) { Object.assign(t.mem, mem || {}); await sleep(60); if (ms) { t.avancar(ms); await sleep(60); } }
-const FECH = B(0), ABER = B(1);
-function memManual(t, sel, peso) {
-  Object.assign(t.mem, { ED_600MX022_DOSAGEM: sel, 'EA_600WF023_WT_U01_AJUSTE[9]': peso,
-    V600FG044: FECH, V600FG038: FECH, V600FG040: FECH, V600FG039: FECH, V600FG051: FECH, MX22_PASSO: 0 });
-}
-const manuais = t => t.m._hist().registros.filter(r => r.manual);
-
-test('manual: carga por cápsula (relé de ciclo) e descarga viram batelada M1 com o peso real', async () => {
-  const t = await montar({ config: CFG_MAN });
-  try {
-    memManual(t, false, 20); await passo(t, null, 3000);
-    // 7.1 abre, fecha 5 s (fluidiza), abre de novo: continua sendo a mesma carga
-    await passo(t, { V600FG044: ABER, 'EA_600WF023_WT_U01_AJUSTE[9]': 150 }, 3000);
-    await passo(t, { V600FG044: FECH, 'EA_600WF023_WT_U01_AJUSTE[9]': 160 }, 5000);
-    await passo(t, { V600FG044: ABER, 'EA_600WF023_WT_U01_AJUSTE[9]': 290 }, 3000);
-    await passo(t, { V600FG044: FECH, 'EA_600WF023_WT_U01_AJUSTE[9]': 300 }, 16000);
-    assert.equal(Math.round(t.m._hist().manual.pend.Cinza), 280);
-    // 7.3: +220 de Cinza Pampa
-    await passo(t, { V600FG040: ABER, 'EA_600WF023_WT_U01_AJUSTE[9]': 480 }, 3000);
-    await passo(t, { V600FG040: FECH, 'EA_600WF023_WT_U01_AJUSTE[9]': 520 }, 16000);
-    assert.equal(Math.round(t.m._hist().manual.pend['Cinza Pampa-Sul']), 220);
-    assert.equal(manuais(t).length, 0);
-    // descarga até 30 kg
-    await passo(t, { V600FG051: ABER }, 3000);
-    await passo(t, { 'EA_600WF023_WT_U01_AJUSTE[9]': 30 }, 3000);
-    await passo(t, { V600FG051: FECH }, 11000);
-    const m = manuais(t);
-    assert.equal(m.length, 1);
-    assert.equal(m[0].manualSeq, 1); assert.equal(m[0].totalKg, 490); assert.equal(m[0].origem, 'carga');
-    assert.ok(Math.abs(m[0].kg.Cinza - 490 * 280 / 500) < 0.01);
-    assert.ok(Math.abs(m[0].kg['Cinza Pampa-Sul'] - 490 * 220 / 500) < 0.01);
-    assert.deepEqual(t.m._hist().manual.pend, {});
-    const j = await t.get();
-    assert.equal(j.hoje.totalKg, 490); assert.equal(j.ultimos[0].manual, true);
-    const ini = new Date(2026, 10, 7).getTime();
-    const b = (await t.api(`/api/misturador/boletim?inicio=${ini}&fim=${ini + 86400000}`)).corpo;
-    assert.equal(b.dias[0].manuais, 1); assert.equal(b.bateladas[0].manual, true); assert.equal(b.bateladas[0].manualSeq, 1);
-  } finally { await t.fechar(); }
-});
-
-test('manual: automática desligada no meio da pesagem entra pela receita e soma com a carga manual', async () => {
-  const t = await montar({ config: CFG_MAN });
-  try {
-    memManual(t, true, 600); await passo(t, null, 3000);          // automática pesou 600 kg
-    await passo(t, { ED_600MX022_DOSAGEM: false }, 3000);           // operador desliga a seletora
-    assert.equal(Math.round(t.m._hist().manual.pend.Cinza), 300);
-    assert.equal(Math.round(t.m._hist().manual.pend['Cinza Pampa-Sul']), 300);
-    await passo(t, { V600FG040: ABER, 'EA_600WF023_WT_U01_AJUSTE[9]': 1000 }, 3000);
-    await passo(t, { V600FG040: FECH }, 16000);                     // +400 de Pampa
-    await passo(t, { V600FG051: ABER }, 3000);
-    await passo(t, { 'EA_600WF023_WT_U01_AJUSTE[9]': 40 }, 3000);
-    await passo(t, { V600FG051: FECH }, 11000);
-    const m = manuais(t);
-    assert.equal(m.length, 1); assert.equal(m[0].totalKg, 960);
-    assert.ok(Math.abs(m[0].kg.Cinza - 960 * 300 / 1000) < 0.01);
-    assert.ok(Math.abs(m[0].kg['Cinza Pampa-Sul'] - 960 * 700 / 1000) < 0.01);
-  } finally { await t.fechar(); }
-});
-
-test('manual: com a seletora ligada nada vira manual (a automática registra)', async () => {
-  const t = await montar({ config: CFG_MAN });
-  try {
-    memManual(t, true, 20); await passo(t, null, 3000);
-    // automática: cápsula, descarga — não é manual
-    await passo(t, { V600FG044: ABER, 'EA_600WF023_WT_U01_AJUSTE[9]': 520 }, 20000);
-    await passo(t, { V600FG044: FECH, V600FG051: ABER, 'EA_600WF023_WT_U01_AJUSTE[9]': 20 }, 3000);
-    await passo(t, { V600FG051: FECH }, 20000);
-    assert.equal(manuais(t).length, 0);
-  } finally { await t.fechar(); }
-});
-
-test('manual: servidor reiniciado já em manual (sem carga conhecida) divide a descarga pela receita', async () => {
-  const t = await montar({ config: CFG_MAN });
-  try {
-    memManual(t, false, 800); await passo(t, null, 3000);
-    await passo(t, { V600FG051: ABER }, 3000);
-    await passo(t, { 'EA_600WF023_WT_U01_AJUSTE[9]': 50 }, 3000);
-    await passo(t, { V600FG051: FECH }, 11000);
-    const m = manuais(t);
-    assert.equal(m.length, 1); assert.equal(m[0].origem, 'receita'); assert.equal(m[0].totalKg, 750);
-    assert.equal(m[0].kg.Cinza, 375); assert.equal(m[0].kg['Cinza Pampa-Sul'], 375);
   } finally { await t.fechar(); }
 });

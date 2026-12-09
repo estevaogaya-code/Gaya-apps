@@ -637,7 +637,9 @@ function wrapFirestoreValue(v) {
   if (v === null || v === undefined) return { nullValue: null };
   if (typeof v === 'string')  return { stringValue: v };
   if (typeof v === 'boolean') return { booleanValue: v };
-  if (typeof v === 'number')  return { doubleValue: v };
+  // NaN/Infinity viram "doubleValue": null no JSON e o Firestore recusa o documento INTEIRO
+  // (400 "Value with type unset"): grava vazio e camposNaoFinitos() avisa no log qual campo foi.
+  if (typeof v === 'number')  return Number.isFinite(v) ? { doubleValue: v } : { nullValue: null };
   if (Array.isArray(v)) return { arrayValue: { values: v.map(wrapFirestoreValue) } };
   if (typeof v === 'object') {
     const fields = {};
@@ -645,6 +647,15 @@ function wrapFirestoreValue(v) {
     return { mapValue: { fields } };
   }
   return { nullValue: null };
+}
+
+// Caminhos dos números inválidos (NaN/Infinity) no payload — só para o log achar a origem
+function camposNaoFinitos(v, caminho = 'payload', out = []) {
+  if (out.length >= 10) return out;
+  if (typeof v === 'number') { if (!Number.isFinite(v)) out.push(`${caminho}=${v}`); }
+  else if (Array.isArray(v)) v.forEach((x, i) => camposNaoFinitos(x, `${caminho}[${i}]`, out));
+  else if (v && typeof v === 'object') for (const k in v) camposNaoFinitos(v[k], `${caminho}.${k}`, out);
+  return out;
 }
 
 // Confere se o payload tem a "forma" esperada antes de deixá-lo ser gravado
@@ -706,6 +717,8 @@ function backupPayloadLocal(payload) {
 // SEMPRE valida a integridade e guarda backup local antes de gravar.
 async function pushPayloadFirestore(payload) {
   if (!payloadPareceIntegro(payload)) return false;
+  const invalidos = camposNaoFinitos(payload);
+  if (invalidos.length) console.warn('[FIRESTORE] números inválidos gravados como vazio: ' + invalidos.join(', '));
   backupPayloadLocal(payload);
   try {
     const body = {

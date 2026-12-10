@@ -351,6 +351,10 @@
     var hh = '<div class="vals" style="margin-top:0"><div class="val"><div class="l">Bateladas</div><div class="v">' + (hj ? kg(hj.bateladas) : '0') + '</div></div>' +
       '<div class="val"><div class="l">Pozomix MIX</div><div class="v">' + (hj ? num(hj.totalKg / 1000, 2) : '0') + ' <small>t</small></div></div></div>';
     if (hj) Object.keys(hj.kg).forEach(function(mat){ hh += '<div class="comp"><span>' + esc(rotulo(mat)) + '</span><b>' + num(hj.kg[mat] / 1000, 2) + ' t</b></div>'; });
+    // Valor que vai para o app (aba Saídas): pesado × fator dos últimos dias corrigidos pelo balanceiro
+    var fa = dados.fatorApp;
+    if (hj && fa && fa.fator) hh += '<div style="font-size:12px;color:var(--warn);margin-top:6px">No app (estimado até o balanceiro lançar): ' + num(hj.totalKg / 1000 * fa.fator, 2) +
+      ' t = pesado × ' + num(fa.fator, 3) + ' (média de ' + fa.dias + ' dias corrigidos)</div>';
     $('hoje').innerHTML = hh;
 
     // Últimos registros

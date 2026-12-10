@@ -4345,7 +4345,10 @@ window.addEventListener('beforeunload',saveState);
       const x = porData[iso] || (porData[iso] = { data: iso, bateladas: 0, totalKg: 0, totalKgClp: 0, kg: {}, receitas: {}, kwh: null, minLigado: null, minAuto: null, seqIni: null, seqFim: null });
       const tKg = (parseFloat(r.pozo7510mix) || 0) * 1000;
       if (Math.abs(tKg - x.totalKgClp) < 1) continue;            // igual ao pesado: nada a corrigir
-      x.corrigido = true;
+      // pesado × fator gravado pelo servidor (balanceiro ainda não lançou) ou valor do balanceiro
+      const editado = r.pozo7510mixServidor != null && Math.abs((parseFloat(r.pozo7510mix) || 0) - r.pozo7510mixServidor) >= 0.0005;
+      if (r.pozo7510mixEstimado && !editado) { x.estimado = true; x.fator = r.pozo7510mixEstimado; }
+      else x.corrigido = true;
       const cons = getConsumoMixRow(r), somaT = Object.values(cons).reduce((a, b) => a + b, 0);
       if (somaT > 0) x.kg = Object.fromEntries(Object.entries(cons).map(([m, v]) => [m, v / somaT * tKg]));
       else if (x.totalKgClp > 0) Object.keys(x.kg).forEach(m => { x.kg[m] = x.kg[m] / x.totalKgClp * tKg; });
@@ -4389,7 +4392,7 @@ window.addEventListener('beforeunload',saveState);
     const c = { dias: B.dias, tKg: 0, nBat: 0, kwh: 0, minLig: 0, minAuto: 0, tComEnergia: 0, diasSemEnergia: 0, kgMat: {}, recs: {}, tKgClpCmp: 0, tKgRealCmp: 0, diasCorrigidos: 0 };
     c.dias.forEach(d => {
       c.tKg += d.totalKg; c.nBat += d.bateladas;
-      if (d.totalKgClp > 0) { c.tKgClpCmp += d.totalKgClp; c.tKgRealCmp += d.totalKg; }
+      if (d.totalKgClp > 0 && !d.estimado) { c.tKgClpCmp += d.totalKgClp; c.tKgRealCmp += d.totalKg; }   // estimado não entra na calibração
       if (d.corrigido && d.totalKgClp > 0) c.diasCorrigidos++;
       Object.keys(d.kg || {}).forEach(m => { c.kgMat[m] = (c.kgMat[m] || 0) + d.kg[m]; });
       Object.keys(d.receitas || {}).forEach(n => { const r = c.recs[n] || (c.recs[n] = { bateladas: 0, kg: 0 }); r.bateladas += d.receitas[n].bateladas; r.kg += d.receitas[n].kg; });
@@ -4500,11 +4503,11 @@ window.addEventListener('beforeunload',saveState);
     h += `<div class="section-title" style="font-size:15px;margin-top:18px"><span class="dot"></span>Detalhamento por dia — ${escM(R.nomeMes)}</div><div class="table-wrap"><table>` +
       `<thead><tr><th>Data</th><th>Nº bateladas</th><th>Bat.</th><th>Total (t)</th><th>CLP (t)</th>${mats.map(m => `<th>${escM(rotM(m))} (t)</th>`).join('')}<th>Energia (kWh)</th><th>kWh/t</th><th>Horas dos.</th><th>t/h</th></tr></thead><tbody>` +
       R.BM.dias.map(d => { const hA = (d.minAuto || 0) / 60, p = d.data.split('-'), sel = d.data === R.dataStr;
-        return `<tr style="${sel ? 'background:rgba(52,152,219,.15)' : ''}"><td><b>${p[2]}/${p[1]}</b></td><td>${d.seqIni != null ? d.seqIni + '–' + d.seqFim : '—'}</td><td>${d.bateladas}</td><td${d.corrigido ? ' style="color:var(--accent)" title="Valor do balanceiro (aba Saídas)"' : ''}>${fmtM(d.totalKg / 1000, 2)}${d.corrigido ? ' ✎' : ''}</td><td style="color:var(--muted)">${d.totalKgClp > 0 ? fmtM(d.totalKgClp / 1000, 2) : '—'}</td>` +
+        return `<tr style="${sel ? 'background:rgba(52,152,219,.15)' : ''}"><td><b>${p[2]}/${p[1]}</b></td><td>${d.seqIni != null ? d.seqIni + '–' + d.seqFim : '—'}</td><td>${d.bateladas}</td><td${d.corrigido ? ' style="color:var(--accent)" title="Valor do balanceiro (aba Saídas)"' : d.estimado ? ' style="color:var(--blue)" title="Estimado: pesado × fator ' + fmtM(d.fator, 3) + ' (aguardando o balanceiro)"' : ''}>${fmtM(d.totalKg / 1000, 2)}${d.corrigido ? ' ✎' : d.estimado ? ' ≈' : ''}</td><td style="color:var(--muted)">${d.totalKgClp > 0 ? fmtM(d.totalKgClp / 1000, 2) : '—'}</td>` +
           mats.map(m => `<td>${d.kg[m] ? fmtM(d.kg[m] / 1000, 2) : '—'}</td>`).join('') +
           `<td>${d.kwh != null ? fmtM(d.kwh, 1) : '—'}</td><td>${d.kwh != null && d.totalKg > 0 ? fmtM(d.kwh / (d.totalKg / 1000), 2) : '—'}</td><td>${d.minAuto ? fmtM(hA, 1) : '—'}</td><td>${hA > 0 ? fmtM(d.totalKg / 1000 / hA, 1) : '—'}</td></tr>`; }).join('') +
       `<tr style="font-weight:700"><td>TOTAL</td><td></td><td>${R.M.nBat}</td><td>${fmtM(R.M.t, 2)}</td><td style="color:var(--muted)">${fmtM(R.M.dias.reduce((s, d) => s + (d.totalKgClp || 0), 0) / 1000, 2)}</td>${mats.map(m => `<td>${fmtM((R.M.kgMat[m] || 0) / 1000, 2)}</td>`).join('')}<td>${R.M.temEnergia ? fmtM(R.M.kwh, 1) : '—'}</td><td>${fmtM(R.M.kwhtMix, 2)}</td><td>${R.M.temEnergia ? fmtM(R.M.minAuto / 60, 1) : '—'}</td><td>${fmtM(R.M.thMix, 1)}</td></tr>` +
-      `</tbody></table></div><div style="font-size:11px;color:var(--muted);margin:6px 2px 0">Total (t) = Pozomix 7510 MIX da aba Saídas (✎ = corrigido pelo balanceiro); CLP (t) = pesado pela balança 600WF023. O servidor guarda ${mixDoc.diasHistorico || 45} dias de histórico do misturador.</div>`;
+      `</tbody></table></div><div style="font-size:11px;color:var(--muted);margin:6px 2px 0">Total (t) = Pozomix 7510 MIX da aba Saídas (✎ = corrigido pelo balanceiro; ≈ = estimado pelo servidor, pesado × fator dos últimos dias corrigidos); CLP (t) = pesado pela balança 600WF023. O servidor guarda ${mixDoc.diasHistorico || 45} dias de histórico do misturador.</div>`;
     el.innerHTML = h;
   }
 
@@ -4637,7 +4640,7 @@ window.addEventListener('beforeunload',saveState);
       doc.addPage();
       doc.setFontSize(13); doc.setFont(undefined, 'bold'); doc.text('Detalhamento por Dia — ' + R.nomeMes + (diario ? ' (até ' + R.ddmm + ')' : ''), 14, 16); doc.setFont(undefined, 'normal');
       const corpoD = diasM.map(d => { const hA = (d.minAuto || 0) / 60, p = d.data.split('-');
-        return [p[2] + '/' + p[1], d.seqIni != null ? d.seqIni + '–' + d.seqFim : '—', String(d.bateladas), fmtM(d.totalKg / 1000, 2) + (d.corrigido ? ' *' : ''), d.totalKgClp > 0 ? fmtM(d.totalKgClp / 1000, 2) : '—'].concat(mats.map(m => d.kg[m] ? fmtM(d.kg[m] / 1000, 2) : '—'),
+        return [p[2] + '/' + p[1], d.seqIni != null ? d.seqIni + '–' + d.seqFim : '—', String(d.bateladas), fmtM(d.totalKg / 1000, 2) + (d.corrigido ? ' *' : d.estimado ? ' ~' : ''), d.totalKgClp > 0 ? fmtM(d.totalKgClp / 1000, 2) : '—'].concat(mats.map(m => d.kg[m] ? fmtM(d.kg[m] / 1000, 2) : '—'),
           [d.kwh != null ? fmtM(d.kwh, 1) : '—', d.kwh != null && d.totalKg > 0 ? fmtM(d.kwh / (d.totalKg / 1000), 2) : '—', d.minAuto ? fmtM(hA, 1) : '—', hA > 0 ? fmtM(d.totalKg / 1000 / hA, 1) : '—']); });
       corpoD.push(['TOTAL', '', String(M.nBat), fmtM(M.t, 2), fmtM(diasM.reduce((s, d) => s + (d.totalKgClp || 0), 0) / 1000, 2)].concat(mats.map(m => fmtM(M.kgMat[m] / 1000, 2)), [M.temEnergia ? fmtM(M.kwh, 1) : '—', fmtM(M.kwhtMix, 2), M.temEnergia ? fmtM(M.minAuto / 60, 1) : '—', fmtM(M.thMix, 1)]));
       tab({ startY: 22, theme: 'striped', head: [['Data', 'Nº bateladas', 'Bat.', 'Total (t)', 'CLP (t)'].concat(mats.map(m => rotM(m) + ' (t)'), ['Energia (kWh)', 'kWh/t', 'Horas dos.', 't/h'])],
@@ -4646,7 +4649,7 @@ window.addEventListener('beforeunload',saveState);
           if (d.section === 'body' && d.row.index === corpoD.length - 1) d.cell.styles.fontStyle = 'bold';
           if (diario && d.section === 'body' && diasM[d.row.index] && diasM[d.row.index].data === R.dataStr) d.cell.styles.fillColor = [219, 234, 254];
         } });
-      nota('Total (t) = Pozomix 7510 MIX da aba Saídas (* = corrigido pelo balanceiro). CLP (t) = pesado pela balança 600WF023.' + (diario ? ' Dia do boletim destacado em azul.' : ''), fimY() + 5);
+      nota('Total (t) = Pozomix 7510 MIX da aba Saídas (* = corrigido pelo balanceiro; ~ = estimado: pesado × fator dos últimos dias corrigidos). CLP (t) = pesado pela balança 600WF023.' + (diario ? ' Dia do boletim destacado em azul.' : ''), fimY() + 5);
       if (diasM.length) {
         doc.addPage();
         doc.setFontSize(13); doc.setFont(undefined, 'bold'); doc.text('Gráficos — ' + R.nomeMes, 14, 16); doc.setFont(undefined, 'normal');

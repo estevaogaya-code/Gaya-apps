@@ -54,6 +54,12 @@ const MATERIAIS = [
 ];
 const TAG_SELETORA = 'ED_600MX022_DOSAGEM';
 const BALANCA_MAX = 6000, BATELADA = 1000, DIAS_HIST = 45, N_PROD = 4;
+// Fator de correção do dia corrente (CLP -> balança rodoviária): real ÷ pesado dos últimos dias
+// que o balanceiro já corrigiu. Só vale até o balanceiro lançar o valor real do dia.
+const FATOR_DIAS = 14, FATOR_MIN_DIAS = 3, FATOR_MIN = 0.8, FATOR_MAX = 1.5;
+// Só dias a partir da última recalibração da balança 600WF023 (antes o desvio era outro).
+// Ao recalibrar de novo, trocar a data (ou MISTURADOR_FATOR_DESDE=AAAA-MM-DD no ambiente).
+const FATOR_DESDE_PADRAO = '2026-12-05';
 const GRACA_MS = 15 * 60000; // após a meia-noite o servidor ainda fecha o dia anterior por 15 min (igual aos sacos)
 const DIAS_BAT_FS = 10; // bateladas uma a uma no Firestore (o resto vai resumido por dia)
 const TENSAO_V = 380, FREQ_NOM = 60, FP = 0.85, GAP_MAX_MS = 120000; // energia: rede 380 V / 60 Hz, mesmo FP do CLP (potência dos exaustores)
@@ -132,7 +138,7 @@ function criarMisturador(opts) {
   let salvando = Promise.resolve();
   const salvar = (arq, obj) => { const t = JSON.stringify(obj, null, 1); salvando = salvando.then(() => fs.promises.writeFile(arq, t, 'utf8')).catch(e => console.error('[MISTURADOR] erro salvando', arq, e.message)); return salvando; };
 
-  let ultimoInteresse = 0, estado = null, ultimoCiclo = 0;
+  let ultimoInteresse = 0, estado = null, ultimoCiclo = 0, ultimoFator = null;
   const fila = [];
 
   function lerTag(PLC, nome) {
@@ -282,23 +288,64 @@ function criarMisturador(opts) {
   // Leva o pesado do dia para a aba Saídas do app (só dias com batelada registrada).
   // Só escreve no dia corrente (+15 min de graça após a meia-noite para fechar o dia);
   // depois o campo é do balanceiro, que corrige o desvio pesado × real (calibração).
+  const linhaSaida = (payload, iso) => {
+    const [a, m, dd] = iso.split('-');
+    const mes = payload.months.find(x => x.key === `${a}-${m}`);
+    return mes && Array.isArray(mes.saidas) ? mes.saidas.find(r => r && r.data === `${dd}/${m}`) || null : null;
+  };
+  // Campos que o servidor grava no dia corrente da aba Saídas:
+  //   pozo7510mix          valor do dia (pesado × fator enquanto o balanceiro não corrige)
+  //   pozo7510mixPesado    pesado pelo CLP (t)
+  //   pozo7510mixServidor  o que o servidor gravou em pozo7510mix — se o valor atual for outro,
+  //                        foi o balanceiro: o servidor não mexe mais naquele dia
+  //   pozo7510mixEstimado  fator usado (ausente = sem fator)
+  const editadoPeloBalanceiro = r => r && r.pozo7510mixServidor != null && Math.abs((parseFloat(r.pozo7510mix) || 0) - r.pozo7510mixServidor) >= 0.0005;
+  // Fator real ÷ pesado: dias anteriores (até FATOR_DIAS) com valor do balanceiro na aba Saídas.
+  // O pesado vem do histórico do servidor (o pozo7510mixPesado do app pode estar incompleto).
+  // Dias de antes do fator (sem pozo7510mixServidor): corrigido = diferente do pesado (> 0,2%).
+  function fatorCorrecao(payload, hojeIso) {
+    const desde = /^\d{4}-\d{2}-\d{2}$/.test(env.MISTURADOR_FATOR_DESDE || '') ? env.MISTURADOR_FATOR_DESDE : FATOR_DESDE_PADRAO;
+    const dias = Object.values(resumoPorDia()).filter(d => d.data < hojeIso && d.data >= desde && d.totalKg > 0)
+      .sort((x, y) => y.data.localeCompare(x.data));
+    const usados = []; let real = 0, pesado = 0;
+    for (const d of dias) {
+      if (usados.length >= FATOR_DIAS) break;
+      const r = linhaSaida(payload, d.data);
+      const tReal = r ? (parseFloat(r.pozo7510mix) || 0) * 1000 : 0;
+      if (!(tReal > 0)) continue;
+      if (r.pozo7510mixServidor != null ? !editadoPeloBalanceiro(r) : Math.abs(tReal / d.totalKg - 1) < 0.002) continue;
+      usados.push(d.data); real += tReal; pesado += d.totalKg;
+    }
+    if (usados.length < FATOR_MIN_DIAS) return { fator: null, dias: usados.length };
+    return { fator: Math.min(FATOR_MAX, Math.max(FATOR_MIN, real / pesado)), dias: usados.length, desde: usados[usados.length - 1] };
+  }
+
   function aplicarNoPayload(payload) {
     if (!payload || !Array.isArray(payload.months)) return [];
     const mudou = [];
     const t0 = agora(), vivos = new Set([diaDe(t0), diaDe(t0 - GRACA_MS)]);
+    const fc = fatorCorrecao(payload, diaDe(t0 - GRACA_MS));
+    ultimoFator = { ...fc, ts: t0 };
     for (const d of Object.values(resumoPorDia())) {
       if (!vivos.has(d.data)) continue;
-      const [a, m, dd] = d.data.split('-');
-      const mes = payload.months.find(x => x.key === `${a}-${m}`);
-      const row = mes && Array.isArray(mes.saidas) ? mes.saidas.find(r => r.data === `${dd}/${m}`) : null;
+      const [, m, dd] = d.data.split('-');
+      const row = linhaSaida(payload, d.data);
       if (!row) continue;
-      const t = Math.round(d.totalKg) / 1000;
-      const cons = {}; Object.entries(d.kg).forEach(([k, v]) => { cons[k] = Math.round(v) / 1000; });
+      if (editadoPeloBalanceiro(row)) continue;   // o balanceiro já lançou o valor real do dia
+      const f = fc.fator || 1;
+      const tPesado = Math.round(d.totalKg) / 1000;
+      const t = Math.round(d.totalKg * f) / 1000;
+      const cons = {}; Object.entries(d.kg).forEach(([k, v]) => { cons[k] = Math.round(v * f) / 1000; });
+      const marca = fc.fator ? Math.round(fc.fator * 10000) / 10000 : null;
       let alterou = false;
       if (row.pozo7510mix !== t) { row.pozo7510mix = t; alterou = true; }
+      if (row.pozo7510mixPesado !== tPesado) { row.pozo7510mixPesado = tPesado; alterou = true; }
+      if (row.pozo7510mixServidor !== t) { row.pozo7510mixServidor = t; alterou = true; }
+      if (marca) { if (row.pozo7510mixEstimado !== marca) { row.pozo7510mixEstimado = marca; alterou = true; } }
+      else if (row.pozo7510mixEstimado != null) { delete row.pozo7510mixEstimado; alterou = true; }
       if (JSON.stringify(row.mixConsumo || null) !== JSON.stringify(cons)) { row.mixConsumo = cons; alterou = true; }
       if (d.receita && row.receitaMix !== d.receita) { row.receitaMix = d.receita; alterou = true; }
-      if (alterou) mudou.push(`${dd}/${m}: ${t} t`);
+      if (alterou) mudou.push(`${dd}/${m}: ${t} t` + (fc.fator ? ` (pesado ${tPesado} t × fator ${marca} de ${fc.dias} dias)` : ' (sem fator: menos de ' + FATOR_MIN_DIAS + ' dias corrigidos)'));
     }
     return mudou;
   }
@@ -334,7 +381,7 @@ function criarMisturador(opts) {
       balancaMax: BALANCA_MAX, batelada: BATELADA, materiais: MATERIAIS,
       capsulas: CAPSULAS.map(c => ({ ...c, material: config.capsulas[c.id] || '', rotulo: rotuloDe(config.capsulas[c.id]) })),
       receitasMix, receitaAtual: config.receitaAtual, receitasClp: config.receitas,
-      hoje, ultimos: hist.registros.slice(-10).reverse(),
+      hoje, ultimos: hist.registros.slice(-10).reverse(), fatorApp: ultimoFator,
     });
   });
 
@@ -389,7 +436,9 @@ function criarMisturador(opts) {
       if (!(tKg > 0)) continue;
       const x = porData[iso] || (porData[iso] = { data: iso, bateladas: 0, totalKg: 0, totalKgClp: 0, kg: {}, receitas: {}, kwh: null, minLigado: null, minAuto: null, seqIni: null, seqFim: null });
       if (Math.abs(tKg - x.totalKgClp) < 1) continue;
-      x.corrigido = true;
+      // pesado × fator gravado pelo servidor (o balanceiro ainda não lançou o real) ou valor do balanceiro
+      if (r.pozo7510mixEstimado && !editadoPeloBalanceiro(r)) { x.estimado = true; x.fator = r.pozo7510mixEstimado; }
+      else x.corrigido = true;
       let cons = r.mixConsumo && typeof r.mixConsumo === 'object' ? r.mixConsumo : null;
       if (!cons) { const rec = (payload.receitas || []).find(y => y.produto === r.receitaMix); cons = rec && rec.mps ? rec.mps : null; }
       const somaC = cons ? Object.values(cons).reduce((s, v) => s + (parseFloat(v) || 0), 0) : 0;
@@ -421,7 +470,7 @@ function criarMisturador(opts) {
     const corteBat = fim - DIAS_BAT_FS * 86400000;
     return {
       atualizadoEm: t, tensao: b.tensao, freqNominal: b.freqNominal, fp: b.fp, batelada: b.batelada, diasHistorico: b.diasHistorico,
-      diasBateladas: DIAS_BAT_FS, rotulos: b.rotulos, energiaDesde: b.energiaDesde,
+      diasBateladas: DIAS_BAT_FS, rotulos: b.rotulos, energiaDesde: b.energiaDesde, fatorApp: ultimoFator,
       dias: b.dias.map(x => ({ ...x, kwh: r3(x.kwh), minLigado: r3(x.minLigado), minAuto: r3(x.minAuto) })),
       bateladas: b.bateladas.filter(x => x.ts >= corteBat),
     };

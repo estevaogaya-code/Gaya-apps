@@ -44,7 +44,7 @@ async function montar(o = {}) {
     async writeTag(t) { escritas.push([t.name, t.value]); mem[t.name] = typeof t.value === 'number' ? Math.fround(t.value) : t.value; },
   };
   let tempo = new Date(2026, 10, 7, 10, 0).getTime();
-  const m = criarMisturador({ Tag: FakeTag, dir, env: { RECEITAS_PIN: '9999', RECEITAS_RESTRINGIR_REDE: '0' }, pinConfere, ipConfiavel,
+  const m = criarMisturador({ Tag: FakeTag, dir, env: { RECEITAS_PIN: '9999', RECEITAS_RESTRINGIR_REDE: '0', ...(o.env || {}) }, pinConfere, ipConfiavel,
     getPayload: async () => PAYLOAD, agora: () => tempo, esperaJobMs: 2000 });
   const app = express(); app.use(express.json()); app.use(m.router);
   const srv = await new Promise(r => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
@@ -110,8 +110,8 @@ test('misturador: materiais das cápsulas e receita gravada no CLP', async () =>
   } finally { await t.fechar(); }
 });
 
-test('misturador: bateladas pelo acumulador, histórico e aba Saídas do app', async () => {
-  const t = await montar();
+test('misturador: bateladas pelo acumulador, histórico e aba Saídas do app (preenchimento religado)', async () => {
+  const t = await montar({ env: { MISTURADOR_PREENCHER_SAIDAS: '1' } });
   try {
     await t.post('/api/misturador/capsulas', { capsulas: { '7.1': 'Cinza', '7.2': 'Cinza', '7.3': 'CINZA AMBAR', '7.4': 'CINZA AMBAR' } });
     await t.post('/api/misturador/receita', { usuario: 'Op', receita: 'MIX-60-40' });
@@ -248,5 +248,17 @@ test('boletim: produção vem da aba Saídas (balanceiro), CLP fica em totalKgCl
     assert.equal(t.m.comSaidas(b, null).fonteProducao, 'clp');      // sem Firestore: só CLP
     p.months[0].saidas[0].pozo7510mix = 2.995;                        // igual ao pesado: não marca correção
     assert.ok(!t.m.comSaidas(b, p).dias[0].corrigido);
+  } finally { await t.fechar(); }
+});
+
+test('misturador: por padrão NÃO preenche o Pozomix MIX na aba Saídas (o balanceiro lança)', async () => {
+  const reg = { ts: new Date(2026, 10, 7, 9, 0).getTime(), seq: 1, bateladas: 1, kg: { Cinza: 600, 'CINZA AMBAR': 400 }, totalKg: 1000, receita: 'MIX-60-40', rcp: 1 };
+  const t = await montar({ hist: { ultimoSeq: 1, ultimoAcum: [0, 0, 0, 0], registros: [reg] } });
+  try {
+    const payload = JSON.parse(JSON.stringify(PAYLOAD));
+    const antes = JSON.stringify(payload);
+    assert.equal(t.m.resumoPorDia()['2026-11-07'].totalKg, 1000);   // a batelada existe
+    assert.deepEqual(t.m.aplicarNoPayload(payload), []);
+    assert.equal(JSON.stringify(payload), antes);                     // aba Saídas intocada
   } finally { await t.fechar(); }
 });

@@ -20,8 +20,10 @@
  * Bateladas: o servidor lê MX22_BAT_SEQ a cada ciclo; quando muda, soma a
  * diferença de MX22_ACUM_KG[1..4] (acumuladores que nunca zeram — nada se
  * perde se o servidor ficar fora do ar) e grava em misturador_bateladas.json
- * (45 dias). aplicarNoPayload() leva o total do dia para o app Cimento Gaúcho
- * (aba Saídas: pozo7510mix, receitaMix e mixConsumo = t reais por material).
+ * (45 dias). O Pozomix MIX da aba Saídas do app é lançado pelo balanceiro (pela balança
+ * rodoviária): o servidor NÃO preenche mais (aplicarNoPayload só age com
+ * MISTURADOR_PREENCHER_SAIDAS=1 no ambiente). A aba Misturador do app continua com os
+ * dados do CLP pelo documento producao/misturador.
  *
  * Energia: a cada ciclo lê M600MX022 (.6 ligado), corrente e frequência do inversor e o
  * MX22_PASSO e integra P = √3 × V × I × 0,85 / 1000 (kW) enquanto o misturador está ligado.
@@ -283,6 +285,9 @@ function criarMisturador(opts) {
   // Só escreve no dia corrente (+15 min de graça após a meia-noite para fechar o dia);
   // depois o campo é do balanceiro, que corrige o desvio pesado × real (calibração).
   function aplicarNoPayload(payload) {
+    // Desligado: o balanceiro lança o Pozomix MIX (pesado × real divergia por material que
+    // passa direto para a carreta sem pesar). Religar só com MISTURADOR_PREENCHER_SAIDAS=1.
+    if (env.MISTURADOR_PREENCHER_SAIDAS !== '1') return [];
     if (!payload || !Array.isArray(payload.months)) return [];
     const mudou = [];
     const t0 = agora(), vivos = new Set([diaDe(t0), diaDe(t0 - GRACA_MS)]);

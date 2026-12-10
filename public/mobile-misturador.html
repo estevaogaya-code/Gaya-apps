@@ -362,7 +362,7 @@ window.gayaRodapeHTML = function () {
     var hh = '<div class="vals" style="margin-top:0"><div class="val"><div class="l">Bateladas</div><div class="v">' + (hj ? kg(hj.bateladas) : '0') + '</div></div>' +
       '<div class="val"><div class="l">Pozomix MIX</div><div class="v">' + (hj ? num(hj.totalKg / 1000, 2) : '0') + ' <small style="font-size:12px;color:var(--txt-dim)">t</small></div></div></div>';
     if (hj) Object.keys(hj.kg).forEach(function(mat){ hh += '<div class="comp"><span>' + esc(rotulo(mat)) + '</span><b>' + num(hj.kg[mat] / 1000, 2) + ' t</b></div>'; });
-    hh += '<div style="font-size:11px;color:var(--txt-dim);margin-top:8px">Vai automaticamente para o app Cimento Gaúcho (aba Saídas, Pozomix 7510 MIX) e baixa as cinzas do estoque pelo peso real.</div>';
+    hh += '<div style="font-size:11px;color:var(--txt-dim);margin-top:8px">Pesado pela balança 600WF023. O Pozomix 7510 MIX da aba Saídas do app (e a baixa das cinzas no estoque) é lançado pelo balanceiro, pela balança rodoviária.</div>';
     $('hoje').innerHTML = hh;
 
     // Válvula comandada fechada mas com fim de curso de aberta por mais de 15 s

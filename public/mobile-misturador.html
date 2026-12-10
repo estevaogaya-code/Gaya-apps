@@ -363,10 +363,6 @@ window.gayaRodapeHTML = function () {
       '<div class="val"><div class="l">Pozomix MIX</div><div class="v">' + (hj ? num(hj.totalKg / 1000, 2) : '0') + ' <small style="font-size:12px;color:var(--txt-dim)">t</small></div></div></div>';
     if (hj) Object.keys(hj.kg).forEach(function(mat){ hh += '<div class="comp"><span>' + esc(rotulo(mat)) + '</span><b>' + num(hj.kg[mat] / 1000, 2) + ' t</b></div>'; });
     hh += '<div style="font-size:11px;color:var(--txt-dim);margin-top:8px">Vai automaticamente para o app Cimento Gaúcho (aba Saídas, Pozomix 7510 MIX) e baixa as cinzas do estoque pelo peso real.</div>';
-    // Valor que vai para o app (aba Saídas): pesado × fator dos últimos dias corrigidos pelo balanceiro
-    var fa = dados.fatorApp;
-    if (hj && fa && fa.fator) hh += '<div style="font-size:12px;color:var(--warn);margin-top:6px">No app (estimado até o balanceiro lançar): ' + num(hj.totalKg / 1000 * fa.fator, 2) +
-      ' t = pesado × ' + num(fa.fator, 3) + ' (média de ' + fa.dias + ' dias corrigidos)</div>';
     $('hoje').innerHTML = hh;
 
     // Válvula comandada fechada mas com fim de curso de aberta por mais de 15 s
@@ -495,7 +491,7 @@ window.gayaRodapeHTML = function () {
     var c = { dias: B.dias || [], tKg: 0, nBat: 0, kwh: 0, minLig: 0, minAuto: 0, tComEnergia: 0, diasSemEnergia: 0, kgMat: {}, recs: {}, tKgClpCmp: 0, tKgRealCmp: 0, diasCorrigidos: 0 };
     c.dias.forEach(function(d){
       c.tKg += d.totalKg; c.nBat += d.bateladas;
-      if (d.totalKgClp > 0 && !d.estimado){ c.tKgClpCmp += d.totalKgClp; c.tKgRealCmp += d.totalKg; if (d.corrigido) c.diasCorrigidos++; }   // estimado não entra na calibração
+      if (d.totalKgClp > 0){ c.tKgClpCmp += d.totalKgClp; c.tKgRealCmp += d.totalKg; if (d.corrigido) c.diasCorrigidos++; }
       Object.keys(d.kg).forEach(function(m){ c.kgMat[m] = (c.kgMat[m] || 0) + d.kg[m]; });
       Object.keys(d.receitas).forEach(function(n){ var r = c.recs[n] || (c.recs[n] = { bateladas: 0, kg: 0 }); r.bateladas += d.receitas[n].bateladas; r.kg += d.receitas[n].kg; });
       if (d.kwh != null){ c.kwh += d.kwh; c.minLig += d.minLigado || 0; c.minAuto += d.minAuto || 0; c.tComEnergia += d.totalKg / 1000; }
@@ -679,7 +675,7 @@ window.gayaRodapeHTML = function () {
       doc.setFontSize(13); doc.setFont(undefined, 'bold'); doc.text('Detalhamento por Dia — ' + nomeMes + (diario ? ' (até ' + ddmm + ')' : ''), 14, 16); doc.setFont(undefined, 'normal');
       var corpoD = diasM.map(function(d){
         var hA = (d.minAuto || 0) / 60, p = d.data.split('-');
-        return [p[2] + '/' + p[1], d.seqIni != null ? d.seqIni + '–' + d.seqFim : '—', String(d.bateladas), fmtN(d.totalKg / 1000, 2) + (d.corrigido ? ' *' : d.estimado ? ' ~' : ''), d.totalKgClp > 0 ? fmtN(d.totalKgClp / 1000, 2) : '—']
+        return [p[2] + '/' + p[1], d.seqIni != null ? d.seqIni + '–' + d.seqFim : '—', String(d.bateladas), fmtN(d.totalKg / 1000, 2) + (d.corrigido ? ' *' : ''), d.totalKgClp > 0 ? fmtN(d.totalKgClp / 1000, 2) : '—']
           .concat(mats.map(function(m){ return d.kg[m] ? fmtN(d.kg[m] / 1000, 2) : '—'; }),
             [d.kwh != null ? fmtN(d.kwh, 1) : '—', d.kwh != null && d.totalKg > 0 ? fmtN(d.kwh / (d.totalKg / 1000), 2) : '—', d.minAuto ? fmtN(hA, 1) : '—', hA > 0 ? fmtN(d.totalKg / 1000 / hA, 1) : '—']);
       });
@@ -692,7 +688,7 @@ window.gayaRodapeHTML = function () {
           if (d.section === 'body' && d.row.index === corpoD.length - 1) d.cell.styles.fontStyle = 'bold';
           if (diario && d.section === 'body' && diasM[d.row.index] && diasM[d.row.index].data === dataStr) d.cell.styles.fillColor = [219, 234, 254];
         } });
-      nota('Total (t) = Pozomix 7510 MIX da aba Saídas (* = corrigido pelo balanceiro; ~ = estimado: pesado × fator dos últimos dias corrigidos). CLP (t) = pesado pela balança 600WF023.' + (diario ? ' Dia do boletim destacado em azul.' : ''), fimY() + 5);
+      nota('Total (t) = Pozomix 7510 MIX da aba Saídas (* = corrigido pelo balanceiro). CLP (t) = pesado pela balança 600WF023.' + (diario ? ' Dia do boletim destacado em azul.' : ''), fimY() + 5);
       if (diasM.length){
         doc.addPage();
         doc.setFontSize(13); doc.setFont(undefined, 'bold'); doc.text('Gráficos — ' + nomeMes, 14, 16); doc.setFont(undefined, 'normal');

@@ -44,7 +44,7 @@ async function montar(o = {}) {
     async writeTag(t) { escritas.push([t.name, t.value]); mem[t.name] = typeof t.value === 'number' ? Math.fround(t.value) : t.value; },
   };
   let tempo = new Date(2026, 10, 7, 10, 0).getTime();
-  const m = criarMisturador({ Tag: FakeTag, dir, env: { RECEITAS_PIN: '9999', RECEITAS_RESTRINGIR_REDE: '0', ...(o.env || {}) }, pinConfere, ipConfiavel,
+  const m = criarMisturador({ Tag: FakeTag, dir, env: { RECEITAS_PIN: '9999', RECEITAS_RESTRINGIR_REDE: '0' }, pinConfere, ipConfiavel,
     getPayload: async () => PAYLOAD, agora: () => tempo, esperaJobMs: 2000 });
   const app = express(); app.use(express.json()); app.use(m.router);
   const srv = await new Promise(r => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
@@ -129,7 +129,7 @@ test('misturador: bateladas pelo acumulador, histórico e aba Saídas do app', a
     assert.equal(dia.bateladas, 3); assert.equal(dia.totalKg, 2995); assert.equal(dia.receita, 'MIX-60-40');
 
     const payload = JSON.parse(JSON.stringify(PAYLOAD));
-    assert.deepEqual(t.m.aplicarNoPayload(payload), ['07/11: 2.995 t (sem fator: menos de 3 dias corrigidos)']);
+    assert.deepEqual(t.m.aplicarNoPayload(payload), ['07/11: 2.995 t']);
     const row = payload.months[0].saidas[0];
     assert.equal(row.pozo7510mix, 2.995);
     assert.deepEqual(row.mixConsumo, { Cinza: 1.795, 'CINZA AMBAR': 1.2 });
@@ -137,9 +137,9 @@ test('misturador: bateladas pelo acumulador, histórico e aba Saídas do app', a
     assert.deepEqual(t.m.aplicarNoPayload(payload), []);           // sem mudança, não regrava
     // Dia seguinte: o balanceiro corrige o valor e o servidor não sobrescreve mais
     row.pozo7510mix = 3.1;
-    t.avancar(14 * 3600000 + 10 * 60000);                          // 08/11 00:10 — ainda na graça:
-    assert.deepEqual(t.m.aplicarNoPayload(payload), []);           // valor diferente do que o servidor gravou = balanceiro, não sobrescreve
-    assert.equal(row.pozo7510mix, 3.1);
+    t.avancar(14 * 3600000 + 10 * 60000);                          // 08/11 00:10 — ainda na graça
+    assert.deepEqual(t.m.aplicarNoPayload(payload), ['07/11: 2.995 t']);
+    row.pozo7510mix = 3.1;
     t.avancar(10 * 60000);                                         // 08/11 00:20 — fora da graça
     assert.deepEqual(t.m.aplicarNoPayload(payload), []);
     assert.equal(row.pozo7510mix, 3.1);
@@ -248,60 +248,5 @@ test('boletim: produção vem da aba Saídas (balanceiro), CLP fica em totalKgCl
     assert.equal(t.m.comSaidas(b, null).fonteProducao, 'clp');      // sem Firestore: só CLP
     p.months[0].saidas[0].pozo7510mix = 2.995;                        // igual ao pesado: não marca correção
     assert.ok(!t.m.comSaidas(b, p).dias[0].corrigido);
-  } finally { await t.fechar(); }
-});
-
-// ── Fator de correção do Pozomix MIX (pesado CLP -> balança rodoviária) ─────
-function cenarioFator(saidasNov) {
-  const reg = (dia, kg) => ({ ts: new Date(2026, 10, dia, 9, 0).getTime(), seq: dia, bateladas: 1, kg: { Cinza: kg / 2, 'Cinza Pampa-Sul': kg / 2 }, totalKg: kg, receita: 'R50', rcp: 1 });
-  const hist = { ultimoSeq: 7, ultimoAcum: [0, 0, 0, 0], registros: [reg(1, 90000), reg(2, 100000), reg(3, 100000), reg(4, 100000), reg(5, 100000), reg(6, 100000), reg(7, 50000)] };
-  const saidas = Array.from({ length: 30 }, (_, i) => ({ data: String(i + 1).padStart(2, '0') + '/11', ...(saidasNov[i + 1] || {}) }));
-  return { hist, payload: { months: [{ key: '2026-11', saidas }] } };
-}
-const lin = (p, dia) => p.months[0].saidas[dia - 1];
-
-test('fator: dia corrente = pesado × (real ÷ pesado dos dias corrigidos desde a recalibração)', async () => {
-  // 01/11 é antes da recalibração (desde 02/11): não entra. 05/11 igual ao pesado (balanceiro não corrigiu): não entra.
-  // 06/11 ainda estimado pelo servidor (não editado): não entra. Usados: 02, 03, 04 -> (106+108+104)/300 = 1,06
-  const { hist, payload } = cenarioFator({ 1: { pozo7510mix: 150 }, 2: { pozo7510mix: 106 }, 3: { pozo7510mix: 108 }, 4: { pozo7510mix: 104 },
-    5: { pozo7510mix: 100 }, 6: { pozo7510mix: 107, pozo7510mixServidor: 107, pozo7510mixEstimado: 1.07 } });
-  const t = await montar({ hist, env: { MISTURADOR_FATOR_DESDE: '2026-11-02' } });
-  try {
-    const mud = t.m.aplicarNoPayload(payload);
-    const r = lin(payload, 7);
-    assert.equal(r.pozo7510mix, 53); assert.equal(r.pozo7510mixPesado, 50); assert.equal(r.pozo7510mixServidor, 53); assert.equal(r.pozo7510mixEstimado, 1.06);
-    assert.deepEqual(r.mixConsumo, { Cinza: 26.5, 'Cinza Pampa-Sul': 26.5 });
-    assert.match(mud[0], /fator 1\.06 de 3 dias/);
-    // o balanceiro lança 55 t: o servidor não mexe mais nesse dia
-    r.pozo7510mix = 55;
-    t.m.aplicarNoPayload(payload);
-    assert.equal(r.pozo7510mix, 55); assert.equal(r.pozo7510mixServidor, 53);
-    // e o dia editado passa a valer para o fator (amanhã)
-    const b = t.m.comSaidas({ inicio: new Date(2026, 10, 6).getTime(), fim: new Date(2026, 10, 8).getTime(), dias: [
-      { data: '2026-11-06', totalKg: 100000, kg: {}, receitas: {} }, { data: '2026-11-07', totalKg: 50000, kg: {}, receitas: {} }] }, payload);
-    assert.equal(b.dias[0].estimado, true); assert.equal(b.dias[0].corrigido, undefined);
-    assert.equal(b.dias[1].corrigido, true); assert.equal(b.dias[1].estimado, undefined);
-  } finally { await t.fechar(); }
-});
-
-test('fator: menos de 3 dias corrigidos -> grava o pesado puro, sem marca de estimado', async () => {
-  const { hist, payload } = cenarioFator({ 2: { pozo7510mix: 106 }, 3: { pozo7510mix: 108 } });
-  const t = await montar({ hist, env: { MISTURADOR_FATOR_DESDE: '2026-11-02' } });
-  try {
-    lin(payload, 7).pozo7510mixEstimado = 1.2;   // marca velha de outro ciclo
-    t.m.aplicarNoPayload(payload);
-    const r = lin(payload, 7);
-    assert.equal(r.pozo7510mix, 50); assert.equal(r.pozo7510mixPesado, 50); assert.equal(r.pozo7510mixEstimado, undefined);
-    const j = await t.get();
-    assert.equal(j.fatorApp.fator, null); assert.equal(j.fatorApp.dias, 2);
-  } finally { await t.fechar(); }
-});
-
-test('fator: limitado entre 0,8 e 1,5', async () => {
-  const { hist, payload } = cenarioFator({ 2: { pozo7510mix: 300 }, 3: { pozo7510mix: 300 }, 4: { pozo7510mix: 300 } });
-  const t = await montar({ hist, env: { MISTURADOR_FATOR_DESDE: '2026-11-02' } });
-  try {
-    t.m.aplicarNoPayload(payload);
-    assert.equal(lin(payload, 7).pozo7510mixEstimado, 1.5); assert.equal(lin(payload, 7).pozo7510mix, 75);
   } finally { await t.fechar(); }
 });
